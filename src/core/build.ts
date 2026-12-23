@@ -1,11 +1,12 @@
-import type { CrossSection, Manifold, ManifoldToplevel } from '../../vendor/manifold/manifold.d.ts';
+import type { CrossSection, ManifoldToplevel } from '../../vendor/manifold/manifold.d.ts';
 import { boardRing } from './board.ts';
-import { closestPair } from './color.ts';
+import { mergeColors } from './color.ts';
 import { makeCells } from './cut.ts';
 import { digitRings } from './digits.ts';
-import { auditStl, stl, threeMF, type ColoredItem, type Mesh, type Placed } from './formats.ts';
-import { area, bounds, hitBox, inRings, joinBox, ringsDist, thin, EMPTY_BOX, type Box } from './geom.ts';
+import { auditStl, stl, threeMF, type Audit, type ColoredItem, type Mesh, type Placed } from './formats.ts';
+import { area, bounds, hitBox, inRings, ringsDist, thin, EMPTY_BOX, type Box } from './geom.ts';
 import { pack } from './pack.ts';
+import { meshVolume, stack, type Slab } from './solid.ts';
 import type {
   BuildResult, Check, Doc, ExportFile, ExportKind, Inspection, LayoutResult, Part, PieceModel, Ring, Settings, Shape,
 } from './types.ts';
@@ -32,7 +33,17 @@ interface Plan {
   lost: Map<number, number>;
   layout: LayoutResult;
   cutArea: number;
+  /** 細かすぎて、となりとくっついてしまう部分 */
+  crushed: CS;
 }
+
+/** 1ピース分の断面。solid は一体の立体、parts は色ごとの部品 */
+interface PieceCut { solid: Slab[]; parts: { color: number; slabs: Slab[] }[] }
+
+/** となり合う段のふちを、これだけずつ内側へずらす(mm)。印刷には影響しない小ささで、面どうしが重なるのを防ぐ */
+const STEP = 0.005;
+/** これより細い部分は、立体にする前に取り除く(mm) */
+const TINY = 0.03;
 
 /** 色の付いた部分の最小の厚み(mm)。土台と同じ高さや彫り込みの色も、この厚みの色層を持つ */
 const SKIN = 0.6;
@@ -42,13 +53,25 @@ export class Engine {
   private kept: { delete(): void }[] = [];
   private planKey: unknown[] = [];
   private plan: Plan | null = null;
-  private solids: { pieces: Mesh[]; tray: Mesh | null; volumes: number[]; trayVolume: number; status: boolean[] } | null = null;
+  private solids: { pieces: Mesh[]; tray: Mesh | null; volumes: number[]; trayVolume: number; audits: Audit[] } | null = null;
+  private cuts: PieceCut[] | null = null;
   private regionKey: unknown[] = [];
-  private regions: { map: Map<number, CS>; lost: Map<number, number> } | null = null;
+  private regions: { map: Map<number, CS>; lost: Map<number, number>; thin: { id: number; section: CS }[]; raw: CS } | null = null;
   private regionKept: { delete(): void }[] = [];
   private wasm: ManifoldToplevel;
 
+  /** 進み具合の知らせ先。割合は0〜1 */
+  onProgress: (label: string, ratio: number) => void = () => {};
+  private last = 0;
+
   constructor(wasm: ManifoldToplevel) { this.wasm = wasm; }
+
+  private progress(label: string, ratio: number) {
+    const now = Date.now();
+    if (now - this.last < 120) return;
+    this.last = now;
+    this.onProgress(label, ratio);
+  }
 
   private t<T extends { delete(): void }>(o: T): T { this.trash.push(o); return o; }
   private sweep(keep: Set<unknown> = new Set()) {
@@ -71,7 +94,7 @@ export class Engine {
   private sub(a: CS, b: CS) { return this.t(a.subtract(b)); }
   private and(a: CS, b: CS) { return this.t(a.intersect(b)); }
   private grow(a: CS, d: number, join: 'Round' | 'Miter' = 'Round') {
-    return this.t(a.offset(d, join, 2, Math.max(16, Math.min(64, Math.ceil(Math.abs(d) * 16) * 4))));
+    return this.t(a.offset(d, join, 2, Math.max(12, Math.min(64, Math.ceil(Math.abs(d) * 16) * 4))));
   }
   private simple(a: CS, e: number) { return this.t(a.simplify(e)); }
 
@@ -80,15 +103,21 @@ export class Engine {
     const out: Shape[] = [];
     try {
       const clip = frame && this.cs([[frame[0], frame[1], frame[2], frame[1], frame[2], frame[3], frame[0], frame[3]]]);
-      for (const s of shapes) {
+      let points = 0;
+      for (const [i, s] of shapes.entries()) {
+        if (i % 20 === 0) this.progress('絵を読み取っています', i / shapes.length);
         const start = this.trash.length;
         let c = this.cs(s.rings, s.rule === 'evenodd' ? 'EvenOdd' : 'NonZero');
         for (const k of s.clips ?? []) c = this.and(c, this.cs(k.rings, k.rule === 'evenodd' ? 'EvenOdd' : 'NonZero'));
         if (clip) c = this.and(c, clip);
-        const b = bounds(s.rings);
-        c = this.simple(c, Math.max(b[2] - b[0], b[3] - b[1], 1e-6) * 2e-5);
+        const b = bounds(s.rings), size = Math.max(b[2] - b[0], b[3] - b[1], 1e-6);
+        // 取り込みのときは、印刷では表せない細かさ（150mmの板で0.015mmほど）を省いて軽くする
+        const whole = frame ? Math.max(frame[2] - frame[0], frame[3] - frame[1]) : 0;
+        c = this.simple(c, frame ? Math.max(whole * 1e-4, size * 2e-5) : size * 2e-5);
         const rings = this.rings(c).filter((r) => Math.abs(area(r)) > 1e-9);
-        if (rings.length) out.push({ id: s.id, rings, rule: 'nonzero', color: s.color });
+        points += rings.reduce((q, r) => q + r.length / 2, 0);
+        if (points > 500000) throw new Error('TOO_HEAVY');
+        if (rings.length && size > whole * 0.0008) out.push({ id: s.id, rings, rule: 'nonzero', color: s.color });
         for (const o of this.trash.splice(start)) o.delete();
       }
       return out;
@@ -106,17 +135,7 @@ export class Engine {
       total += a;
     }
     for (const [k, v] of weight) weight.set(k, v / (total || 1));
-    const map = new Map(doc.colors.map((c) => [c.id, c.id]));
-    let left = doc.colors.map((c) => ({ id: c.id, hex: c.hex }));
-    while (left.length > max) {
-      const p = closestPair(left, weight);
-      if (!p) break;
-      const [keep, drop] = p;
-      weight.set(keep, (weight.get(keep) ?? 0) + (weight.get(drop) ?? 0));
-      for (const [k, v] of map) if (v === drop) map.set(k, keep);
-      left = left.filter((c) => c.id !== drop);
-    }
-    return map;
+    return mergeColors(doc.colors, weight, max);
   }
 
   private place(doc: Doc, board: Box) {
@@ -149,36 +168,36 @@ export class Engine {
   private findRegions(doc: Doc, pos: { scale: number; ox: number; oy: number }, key: unknown[]) {
     const s = doc.settings;
 
-    // 手前から順に、同じ色で順番を入れ替えても見た目が変わらないものをまとめる
-    interface Batch { color: number | null; rings: Ring[]; boxes: Box[]; box: Box }
-    const batches: Batch[] = [];
+    // 図形ごとに、手前で重なっている図形だけを引いて、見えている部分を求める
     const map = (r: Ring) => r.map((v, i) => v * pos.scale + (i % 2 ? pos.oy : pos.ox));
-    for (let i = doc.shapes.length - 1; i >= 0; i--) {
-      const sh = doc.shapes[i], rings = sh.rings.map(map), box = bounds(rings);
-      let to: Batch | null = null;
-      for (let k = batches.length - 1; k >= 0; k--) {
-        const b = batches[k];
-        if (b.color === sh.color) { to = b; break; }
-        if (hitBox(b.box, box) && b.boxes.some((q) => hitBox(q, box))) break;
-      }
-      if (!to) batches.push(to = { color: sh.color, rings: [], boxes: [], box: [...EMPTY_BOX] });
-      // 図形はすでに整っているが、図形どうしは重なるので向きを活かしたnonzeroで合わせる
-      to.rings.push(...rings);
-      to.boxes.push(box);
-      to.box = joinBox(to.box, box);
-    }
-    let covered = this.cs([]);
-    const by = new Map<number, CS[]>();
-    for (const b of batches) {
-      // 間引きはここで1度だけ行う。色ごとに間引くと、境目に細かいすき間ができる
-      const all = this.simple(this.cs(b.rings, 'NonZero'), 0.015);
-      if (b.color !== null) {
-        const seen = this.sub(all, covered);
-        if (!seen.isEmpty()) by.set(b.color, [...(by.get(b.color) ?? []), seen]);
-      }
-      covered = this.add(covered, all);
-    }
+    const list = doc.shapes.map((sh) => { const rings = sh.rings.map(map); return { color: sh.color, rings, box: bounds(rings) }; }).reverse();
+    const seen = new Map<number, CS[]>();
+    const above: CS[] = [];
+    const total = list.length;
+    let all: CS | null = null, allCount = 0;
+    list.forEach((q, i) => {
+      if (i % 40 === 0) this.progress('絵の重なりを計算しています', i / total);
+      const mark = this.trash.length;
+      const me = this.simple(this.cs(q.rings), 0.015);
+      const hits: number[] = [];
+      for (let k = 0; k < i; k++) if (hitBox(list[k].box, q.box)) hits.push(k);
+      let vis = me;
+      if (hits.length > 150) {
+        // 多くの図形が乗っているときは、手前全部をまとめたものを使い回す
+        all = this.wasm.CrossSection.union([...(all ? [all] : []), ...above.slice(allCount)]);
+        this.trash.push(all);
+        allCount = i;
+        vis = this.sub(me, all);
+      } else if (hits.length) vis = this.sub(me, this.union(hits.map((k) => above[k])));
+      const empty = vis.isEmpty();
+      if (q.color !== null && !empty) seen.set(q.color, [...(seen.get(q.color) ?? []), vis]);
+      above.push(me);
+      const keep = new Set<unknown>([me, empty ? null : vis, all]);
+      this.trash.splice(mark).forEach((o) => { if (keep.has(o)) this.trash.push(o); else o.delete(); });
+    });
+    const by = seen;
     const out = new Map<number, CS>(), lost = new Map<number, number>();
+    const thinParts: { id: number; section: CS }[] = [];
     const half = s.nozzle / 2;
     const extra: { id: number; section: CS }[] = [];
     for (const [id, list] of by) {
@@ -189,13 +208,15 @@ export class Engine {
       const real = this.grow(this.grow(narrow, -0.04), 0.04);
       const a = c.area();
       if (a > 0) lost.set(id, real.area() / a);
+      if (!real.isEmpty()) thinParts.push({ id, section: real });
       if (s.thicken && !real.isEmpty()) extra.push({ id, section: this.grow(real, half * 0.8) });
       out.set(id, c);
     }
+    const raw = this.union([...out.values()]);
     for (const e of extra) for (const [id, c] of out) out.set(id, id === e.id ? this.add(c, e.section) : this.sub(c, e.section));
-    this.regionKept = this.sweep(new Set(out.values()));
+    this.regionKept = this.sweep(new Set<unknown>([...out.values(), ...thinParts.map((t) => t.section), raw]));
     this.regionKey = key;
-    this.regions = { map: out, lost };
+    this.regions = { map: out, lost, thin: thinParts, raw };
     return this.regions;
   }
 
@@ -247,12 +268,14 @@ export class Engine {
 
   private getPlan(doc: Doc): Plan {
     const s = doc.settings;
-    const key = [doc.shapes, JSON.stringify([doc.colors.map((c) => [c.id, c.height]), s, doc.artW, doc.artH])];
+    const { bedW: _w, bedD: _d, baseHex: _h, lockRatio: _l, ratio: _r, ...shape } = s;
+    const key = [doc.shapes, JSON.stringify([doc.colors.map((c) => [c.id, c.height]), shape, doc.artW, doc.artH])];
     if (this.plan && key.every((k, i) => k === this.planKey[i])) return this.plan;
     for (const o of this.kept) o.delete();
     this.kept = [];
     this.plan = null;
     this.solids = null;
+    this.cuts = null;
 
     let W = s.width, H = s.height;
     let board: CS, pos: { scale: number; ox: number; oy: number };
@@ -277,15 +300,21 @@ export class Engine {
       board = this.cs([ring]);
       pos = this.place(doc, bounds([ring]));
     }
-    const { map, lost } = this.colorRegions(doc, pos);
+    const { map, lost, thin: narrow, raw } = this.colorRegions(doc, pos);
+    this.progress('ピースに分けています', 0);
     const boardRings = this.rings(board);
-    const cells = makeCells(W, H, boardRings.map((r) => thin([...r, r[0], r[1]], 0.08).slice(0, -2)), {
-      layout: s.layout, tab: s.tab, count: s.count, seed: s.seed, tabSize: s.tabSize, jitter: s.jitter, gap: s.gap,
-    });
-    const frags = this.fragments(cells, board, s);
-    const cutArea = frags.reduce((q, f) => q + f.area(), 0) / board.area();
+    const edge = boardRings.map((r) => thin([...r, r[0], r[1]], 0.08).slice(0, -2));
+    let frags: CS[] = [], cutArea = 0;
+    // 分割線が重なった場合は、利用者に頼まず自動でやり直す
+    for (let k = 0; k < 6 && Math.abs(cutArea - 1) > 0.002; k++) {
+      const cells = makeCells(W, H, edge, {
+        layout: s.layout, tab: s.tab, count: s.count, seed: s.seed + k * 7919, tabSize: s.tabSize, jitter: s.jitter, gap: s.gap,
+      });
+      frags = this.fragments(cells, board, s);
+      cutArea = frags.reduce((q, f) => q + f.area(), 0) / board.area();
+    }
     const pieces = frags
-      .map((f) => this.simple(this.grow(f, -s.gap / 2, 'Miter'), 0.015))
+      .map((f) => this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY))
       .filter((f) => f.area() > 1)
       .map((c) => ({ c, b: c.bounds() }))
       .sort((a, b) => {
@@ -294,12 +323,24 @@ export class Engine {
         const ra = Math.round((a.b.min[1] + a.b.max[1]) / 2 / rowH), rb = Math.round((b.b.min[1] + b.b.max[1]) / 2 / rowH);
         return ra - rb || a.b.min[0] - b.b.min[0];
       }).map((p) => p.c);
+    this.progress('色の高さを計算しています', 0.1);
     const tiers = this.makeTiers(doc, board, map);
+
+    // もとの絵で細かった部分が、仕上がりでも同じ色で残っているかを調べる
+    const half = s.nozzle * 0.475;
+    const bare = this.sub(board, raw);
+    const bareThin = this.sub(bare, this.grow(this.grow(bare, -half), half + 0.03));
+    const missing = [...narrow, { id: -1, section: bareThin }].filter((n) => !n.section.isEmpty()).map((n) => {
+      const now = this.union(tiers.flatMap((t) => t.colors.filter((c) => c.id === n.id).map((c) => c.section)));
+      return this.sub(this.and(n.section, board), this.grow(now, 0.03));
+    });
+    const crushed = this.grow(this.grow(this.union(missing), -0.04), 0.04);
+
     const layout: LayoutResult = {
       board: boardRings, pieces: pieces.map((p) => this.rings(p)), ...pos, width: W, height: H,
     };
-    this.kept = this.sweep(new Set<unknown>([board, ...pieces, ...tiers.flatMap((t) => [t.section, ...t.colors.map((c) => c.section)])]));
-    this.plan = { board, pieces, tiers, lost, layout, cutArea };
+    this.kept = this.sweep(new Set<unknown>([board, crushed, ...pieces, ...tiers.flatMap((t) => [t.section, ...t.colors.map((c) => c.section)])]));
+    this.plan = { board, pieces, tiers, lost, layout, cutArea, crushed };
     this.planKey = key;
     return this.plan;
   }
@@ -339,12 +380,127 @@ export class Engine {
     try { return this.getPlan(doc).layout; } finally { this.sweep(); }
   }
 
-  private flipY(c: CS, h: number): CS {
-    return this.t(c.transform([1, 0, 0, 0, -1, 0, 0, h, 1] as never));
+  /** 断面を、立体に使う輪郭にする。yを上向きに変え、保存の精度（単精度）にそろえる */
+  private loops(c: CS, h: number): Ring[] {
+    return this.rings(c).map((r) => {
+      const o: Ring = [];
+      for (let i = r.length - 2; i >= 0; i -= 2) {
+        const x = Math.fround(r[i]), y = Math.fround(h - r[i + 1]), n = o.length;
+        if (!n || Math.hypot(x - o[n - 2], y - o[n - 1]) > 2e-4) o.push(x, y);
+      }
+      while (o.length > 2 && Math.hypot(o[0] - o[o.length - 2], o[1] - o[o.length - 1]) <= 2e-4) o.length -= 2;
+      return o;
+    }).filter((r) => r.length >= 6 && Math.abs(area(r)) > 1e-4);
   }
-  private slab(c: CS, z0: number, z1: number): Manifold {
-    const e = this.t(c.extrude(z1 - z0));
-    return z0 ? this.t(e.translate([0, 0, z0])) : e;
+  /** 糸のように細い部分と、1点だけで触れ合う部分をなくす。inset は内側へずらす量 */
+  private clean(c: CS, r = TINY, inset = 0.002) {
+    return this.grow(this.grow(c, -r), r - inset);
+  }
+  private mesh(slabs: Slab[]): Mesh {
+    return stack(slabs, (p) => this.wasm.triangulate(p));
+  }
+
+  /** 大きな断面を、ピースごとの範囲に手早く切り分ける */
+  private distribute(c: CS, boxes: Box[], ids: number[], out: (i: number, c: CS) => void) {
+    if (ids.length === 1 || c.numVert() < 300) { for (const i of ids) out(i, c); return; }
+    const b = ids.map((i) => boxes[i]).reduce((p, q) => [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[2], q[2]), Math.max(p[3], q[3])] as Box);
+    const ax = b[2] - b[0] > b[3] - b[1] ? 0 : 1;
+    const order = [...ids].sort((i, j) => boxes[i][ax] + boxes[i][ax + 2] - boxes[j][ax] - boxes[j][ax + 2]);
+    const m = order.length >> 1;
+    for (const half of [order.slice(0, m), order.slice(m)]) {
+      const q = half.map((i) => boxes[i]).reduce((p, r) => [Math.min(p[0], r[0]), Math.min(p[1], r[1]), Math.max(p[2], r[2]), Math.max(p[3], r[3])] as Box);
+      const rect = this.cs([[q[0] - 1, q[1] - 1, q[2] + 1, q[1] - 1, q[2] + 1, q[3] + 1, q[0] - 1, q[3] + 1]]);
+      this.distribute(this.and(c, rect), boxes, half, out);
+    }
+  }
+
+  /** すべてのピースの断面を求める */
+  private getCuts(doc: Doc, plan: Plan): PieceCut[] {
+    if (this.cuts) return this.cuts;
+    const n = plan.pieces.length, all = plan.pieces.map((_, i) => i), boxes = plan.pieces.map(box);
+    const local = plan.tiers.map((t) => ({ section: new Array<CS>(n), colors: t.colors.map(() => new Array<CS>(n)) }));
+    plan.tiers.forEach((t, k) => {
+      if (k) this.distribute(t.section, boxes, all, (i, c) => { local[k].section[i] = c; });
+      if (t.colors.length > 1) t.colors.forEach((q, j) => this.distribute(q.section, boxes, all, (i, c) => { local[k].colors[j][i] = c; }));
+    });
+    this.cuts = plan.pieces.map((p, i) => {
+      this.progress('立体を作っています', i / n);
+      const start = this.trash.length;
+      const cut = this.cutPiece(doc, plan, p, i, local.map((l) => ({ section: l.section[i], colors: l.colors.map((q) => q[i]) })));
+      for (const o of this.trash.splice(start)) o.delete();
+      return cut;
+    });
+    return this.cuts;
+  }
+
+  private cutPiece(doc: Doc, plan: Plan, p: CS, index: number, local: { section: CS; colors: CS[] }[]): PieceCut {
+    const s = doc.settings, H = plan.layout.height, { tiers } = plan;
+    const r = s.nozzle * 0.475;
+    // ピースごとに段の形を整える。ふちに残る細い溝は埋め、細い盛り上がりは低いほうへ落とす
+    const level: CS[] = [p];
+    for (let k = 1; k < tiers.length; k++) {
+      const low = this.grow(this.grow(this.sub(p, local[k].section), -r), r * 1.03);
+      let c = low.isEmpty() ? this.grow(p, -STEP * k) : this.grow(this.grow(this.sub(p, low), -r), r - STEP * k);
+      const prev = level[k - 1];
+      if (this.sub(c, prev).area() > 1e-7) c = this.clean(this.and(c, this.grow(prev, -STEP)), TINY, STEP);
+      if (c.area() < 0.1) break;
+      level.push(c);
+    }
+    // 段のずれ(STEP)より十分小さい範囲で点を間引く
+    const ring = level.map((c, k) => this.loops(k ? this.simple(c, STEP * 0.4) : c, H));
+
+    // 色ごとの部品
+    const caps: { color: number; c: CS; z0: number; z1: number }[] = [];
+    level.forEach((c, k) => {
+      let rest = level[k + 1] ? this.sub(c, level[k + 1]) : c;
+      const t = tiers[k];
+      t.colors.forEach((q, j) => {
+        let mine = rest;
+        if (j < t.colors.length - 1) { mine = this.and(rest, local[k].colors[j]); rest = this.sub(rest, mine); }
+        if (q.id === -1) return;
+        const x = this.clean(mine);
+        if (x.area() > 0.02) caps.push({ color: q.id, c: this.simple(x, 0.002), z0: t.top > s.base + 1e-6 ? s.base : t.top - SKIN, z1: t.top });
+      });
+    });
+
+    const bottom = (flat: number): Slab | null => {
+      if (!s.foot && !s.numbers) return null;
+      const z = s.numbers ? Math.max(2 * s.layer, 0.4) : s.layer;
+      if (z >= flat - 0.2) return null;
+      const f = this.clean(p, Math.max(s.foot, 0.01) + TINY, Math.max(s.foot, 0.01));
+      const loops = this.loops(f, H);
+      if (!loops.length) return null;
+      if (s.numbers) {
+        const digits = this.cs(this.numberAt(this.rings(f), String(index + 1)));
+        if (!digits.isEmpty() && this.sub(digits, this.grow(f, -0.2)).isEmpty()) loops.push(...this.loops(digits, H).map(turn));
+      }
+      return { z0: 0, z1: z, loops };
+    };
+    const pile = (first: Slab | null, list: { top: number; loops: Ring[] }[]): Slab[] => {
+      const out: Slab[] = first ? [first] : [];
+      for (const l of list) out.push({ z0: out.at(-1)?.z1 ?? 0, z1: l.top, loops: l.loops });
+      return out;
+    };
+
+    const solid = pile(bottom(tiers[0].top), ring.map((loops, k) => ({ top: tiers[k].top, loops })));
+    // 土台の部品は、色の部品が食い込む分だけ低くなる
+    const floors = [...new Set([...caps.map((c) => c.z0), s.base])].sort((a, b) => a - b);
+    const body: { top: number; loops: Ring[] }[] = [];
+    let last = p;
+    floors.forEach((f, k) => {
+      const under = caps.filter((c) => c.z0 < f - 1e-6).map((c) => c.c);
+      let c = p;
+      if (under.length) {
+        c = this.clean(this.sub(p, this.union(under)), 0.05, STEP * k + 0.002);
+        if (this.sub(c, last).area() > 1e-7) c = this.clean(this.and(c, this.grow(last, -STEP)));
+      }
+      if (c.area() < 0.1 || (k && body.length < k)) return;
+      body.push({ top: f, loops: k ? this.loops(c, H) : ring[0] });
+      last = c;
+    });
+    const parts: PieceCut['parts'] = [{ color: -1, slabs: pile(bottom(floors[0]), body) }];
+    for (const c of caps) parts.push({ color: c.color, slabs: [{ z0: c.z0, z1: c.z1, loops: this.loops(c.c, H) }] });
+    return { solid, parts };
   }
 
   /** 底面の番号を置く位置と大きさ。ピースの中でいちばん広い場所を探す */
@@ -361,128 +517,51 @@ export class Engine {
     if (h < 2.6) return [];
     // 裏から見て正しく読めるように左右を反転する
     return digitRings(text, h, Math.max(0.5, h * 0.13)).map((r) => {
-      const o = r.map((v, i) => (i % 2 ? v + by : bx - v));
+      const o = r.map((v, i) => (i % 2 ? by - v : bx - v));
       return o;
     });
   }
 
-  /** ピースの底の段。ふちを引っ込め、必要なら番号を彫る */
-  private bottom(p: CS, s: Settings, index: number, flat: number): { z: number; section: CS } | null {
-    if (!s.foot && !s.numbers) return null;
-    const z = s.numbers ? Math.max(2 * s.layer, 0.4) : s.layer;
-    if (z >= flat - 0.2) return null;
-    let c = s.foot ? this.grow(p, -s.foot, 'Miter') : p;
-    if (s.numbers) {
-      const n = this.numberAt(this.rings(c), String(index + 1));
-      if (n.length) c = this.sub(c, this.cs(n));
-    }
-    return { z, section: c };
-  }
-
-  private trayParts(doc: Doc, plan: Plan): { sections: { z0: number; z1: number; c: CS }[] } {
-    const s = doc.settings;
-    const slack = Math.max(0.3, s.gap * 1.5);
-    const hole = this.grow(plan.board, slack - s.gap / 2), outer = this.grow(plan.board, slack - s.gap / 2 + s.trayWall);
+  private trayCut(doc: Doc, plan: Plan): { slabs: Slab[]; outer: Ring[] } {
+    const s = doc.settings, H = plan.layout.height;
+    const slack = Math.max(0.3, s.gap * 1.5) - s.gap / 2;
+    const hole = this.loops(this.grow(plan.board, slack), H).map(turn), outer = this.loops(this.grow(plan.board, slack + s.trayWall), H);
     const floor = 1.6, groove = 0.4, wall = floor + s.base;
-    const rim = this.sub(outer, hole);
-    if (!s.trayGuide) return { sections: [{ z0: 0, z1: floor, c: outer }, { z0: floor, z1: wall, c: rim }] };
-    const lines = this.sub(plan.board, this.union(plan.pieces.map((p) => this.grow(p, -(0.5 - s.gap / 2)))));
+    const rim: Slab = { z0: floor, z1: wall, loops: [...outer, ...hole] };
+    if (!s.trayGuide) return { outer, slabs: [{ z0: 0, z1: floor, loops: outer }, rim] };
+    const lines = this.clean(this.sub(this.grow(plan.board, -0.1), this.union(plan.pieces.map((p) => this.grow(p, -(0.5 - s.gap / 2))))), 0.1);
     return {
-      sections: [
-        { z0: 0, z1: floor - groove, c: outer },
-        { z0: floor - groove, z1: floor, c: this.sub(outer, lines) },
-        { z0: floor, z1: wall, c: rim },
-      ],
+      outer,
+      slabs: [{ z0: 0, z1: floor - groove, loops: outer }, { z0: floor - groove, z1: floor, loops: [...outer, ...this.loops(lines, H).map(turn)] }, rim],
     };
   }
 
   /** 表示用の立体。色ごとに分かれている */
   build(doc: Doc): BuildResult {
     try {
-      const plan = this.getPlan(doc), s = doc.settings, H = plan.layout.height;
-      const pieces = plan.pieces.map((_, i): PieceModel => {
-        const parts = this.colorParts(doc, plan, i).map((q): Part => ({ color: q.color, pos: soup(q.slabs) }));
-        return model(parts, plan.layout.pieces[i], H);
-      });
+      const plan = this.getPlan(doc), H = plan.layout.height;
+      const pieces = this.getCuts(doc, plan).map((c, i): PieceModel => model(mergeParts(c.parts, (q) => this.mesh(q)), plan.layout.pieces[i], H));
       let tray: PieceModel | null = null;
-      if (s.tray) {
-        const secs = this.trayParts(doc, plan).sections;
-        const ms = secs.map((q) => this.slab(this.flipY(q.c, H), q.z0, q.z1));
-        tray = model([{ color: -1, pos: soup(ms) }], this.rings(secs[0].c), H);
+      if (doc.settings.tray) {
+        const t = this.trayCut(doc, plan);
+        tray = model([{ color: -1, pos: soup([this.mesh(t.slabs)]) }], t.outer, 0, true);
       }
       return { pieces, tray, width: plan.layout.width, height: H, top: Math.max(...plan.tiers.map((t) => t.top)) };
     } finally { this.sweep(); }
-  }
-
-  /** ピースを、土台の部品と色ごとの部品に分ける */
-  private colorParts(doc: Doc, plan: Plan, index: number): { color: number; slabs: Manifold[] }[] {
-    const s = doc.settings, H = plan.layout.height, p = plan.pieces[index], pb = box(p);
-    const floorOf = (top: number) => Math.min(s.base, top - SKIN);
-    const caps: { color: number; c: CS; z0: number; z1: number }[] = [];
-    for (const t of plan.tiers) for (const c of t.colors) {
-      if (c.id === -1 || !hitBox(pb, box(c.section))) continue;
-      const x = this.and(p, c.section);
-      if (x.area() > 1e-3) caps.push({ color: c.id, c: x, z0: floorOf(t.top), z1: t.top });
-    }
-    const low = Math.min(s.base, ...caps.map((c) => c.z0));
-    const base: Manifold[] = [];
-    const bot = this.bottom(p, s, index, low);
-    let z = 0;
-    if (bot) { base.push(this.slab(this.flipY(bot.section, H), 0, bot.z)); z = bot.z; }
-    // 土台は、上に乗る色の厚みのぶんだけ低くなる
-    const floors = [...new Set([s.base, ...caps.map((c) => c.z0)])].filter((v) => v > z).sort((a, b) => a - b);
-    for (const f of floors) {
-      const cut = caps.filter((c) => c.z0 < f - 1e-6).map((c) => c.c);
-      const sec = cut.length ? this.sub(p, this.union(cut)) : p;
-      if (sec.area() > 1e-3) base.push(this.slab(this.flipY(sec, H), z, f));
-      z = f;
-    }
-    const out = [{ color: -1, slabs: base }];
-    const by = new Map<number, Manifold[]>();
-    for (const c of caps) by.set(c.color, [...(by.get(c.color) ?? []), this.slab(this.flipY(c.c, H), c.z0, c.z1)]);
-    for (const [color, list] of by) out.push({ color, slabs: list });
-    return out;
-  }
-
-  private merge(list: Manifold[]): Manifold {
-    return list.length === 1 ? list[0] : this.t(this.wasm.Manifold.union(list));
   }
 
   /** 印刷用の立体。1ピースが1つのつながった形になる */
   private getSolids(doc: Doc) {
     const plan = this.getPlan(doc);
     if (this.solids) return this.solids;
-    const s = doc.settings, H = plan.layout.height;
-    const volumes: number[] = [], status: boolean[] = [];
-    const finish = (list: Manifold[]) => {
-      const m = this.t(this.merge(list).simplify(0.004));
-      volumes.push(m.volume());
-      const parts = m.decompose();
-      status.push(m.status() === 'NoError' && m.volume() > 0 && parts.length === 1);
-      for (const q of parts) q.delete();
-      return toMesh(m);
-    };
-    const pieces = plan.pieces.map((p, i) => {
-      const slabs: Manifold[] = [];
-      let z = 0;
-      const pb = box(p);
-      const bot = this.bottom(p, s, i, plan.tiers[0].top);
-      if (bot) { slabs.push(this.slab(this.flipY(bot.section, H), 0, bot.z)); z = bot.z; }
-      for (const t of plan.tiers) {
-        if (!hitBox(pb, box(t.section))) break;
-        const c = this.and(p, t.section);
-        if (c.area() < 1e-3) break;
-        slabs.push(this.slab(this.flipY(c, H), z, t.top));
-        z = t.top;
-      }
-      return finish(slabs);
+    const cuts = this.getCuts(doc, plan);
+    const pieces = cuts.map((c) => this.mesh(c.solid));
+    const tray = doc.settings.tray ? this.mesh(this.trayCut(doc, plan).slabs) : null;
+    const audits = [...pieces, ...(tray ? [tray] : [])].map((m, i, all) => {
+      this.progress('データを検査しています', i / all.length);
+      return auditStl(stl([{ mesh: m, dx: 0, dy: 0 }]));
     });
-    let tray: Mesh | null = null, trayVolume = 0;
-    if (s.tray) {
-      tray = finish(this.trayParts(doc, plan).sections.map((q) => this.slab(this.flipY(q.c, H), q.z0, q.z1)));
-      trayVolume = volumes.pop()!;
-    }
-    this.solids = { pieces, tray, volumes, trayVolume, status };
+    this.solids = { pieces, tray, volumes: pieces.map(meshVolume), trayVolume: tray ? meshVolume(tray) : 0, audits };
     return this.solids;
   }
 
@@ -508,12 +587,11 @@ export class Engine {
       const checks: Check[] = [];
       const add = (level: Check['level'], title: string, detail: string, pieces?: number[]) => checks.push({ level, title, detail, pieces });
 
-      const audits = [...solid.pieces, ...(solid.tray ? [solid.tray] : [])].map((m) => auditStl(stl([{ mesh: m, dx: 0, dy: 0 }])));
-      const broken = audits.map((a, i) => (a.open || !solid.status[i] ? i : -1)).filter((i) => i >= 0);
-      if (broken.length) add('bad', '立体に破れがあります', '「ちがう分け方にする」を押すか、ピースの数を減らしてください。', broken.filter((i) => i < solid.pieces.length));
-      else add('ok', '立体に穴や破れはありません', `書き出すデータを読み直して、${solid.pieces.length}ピース${solid.tray ? 'とトレイ' : ''}がすべて閉じた形であることを確かめました。`);
-      if (Math.abs(plan.cutArea - 1) > 0.002) add('bad', 'ピースに欠けや重なりがあります', '「ちがう分け方にする」を押してください。');
-
+      const broken = solid.audits.flatMap((a, i) => (a.open || a.flat || a.empty || a.shells !== 1 ? [i] : []));
+      if (broken.length) add('bad', '立体に破れがあります', '「形と分け方」に戻って「ちがう分け方にする」を押すか、ピースの数を減らしてください。', broken.filter((i) => i < solid.pieces.length));
+      else add('ok', '立体に穴や破れはありません', `書き出すデータを読み直し、${solid.pieces.length}ピース${solid.tray ? 'とトレイ' : ''}がそれぞれ1つの閉じた形で、すべての辺がちょうど2枚の面でつながっていることを確かめました。`);
+      if (Math.abs(plan.cutArea - 1) > 0.002) add('bad', 'ピースに欠けや重なりがあります', '「形と分け方」に戻って「ちがう分け方にする」を押してください。');
+      if (s.tab === 'wave') add('warn', 'ピースどうしは引っかかりません', '「なみ」のつなぎ目は、横に引くと外れます。並べて遊ぶ、またはトレイに入れて使う形です。持ち上げても外れにくくするには「まる」か「かくかく」を選んでください。');
       const dims = plan.layout.pieces.map((p) => { const b = bounds(p); return Math.min(b[2] - b[0], b[3] - b[1]); });
       const minPiece = Math.min(...dims);
       const tiny = dims.flatMap((d, i) => (d < 8 ? [i] : []));
@@ -533,35 +611,74 @@ export class Engine {
       else add('ok', `ピースのすき間は${s.gap.toFixed(2)}mmです`, 'ちょうどよい値はプリンターによって変わります。先に「はめ合いテスト」を印刷すると確実です。');
 
       const lost = [...plan.lost].filter(([, v]) => v > 0.03).map(([id]) => doc.colors.find((c) => c.id === id)?.hex).filter(Boolean);
-      if (lost.length && s.thicken) add('ok', '細い線を太らせました', `ノズルの太さ（${s.nozzle}mm）より細い線を、印刷できる太さに直しています。`);
-      else if (lost.length) add('warn', '細すぎて印刷できない線があります', `ノズルの太さ（${s.nozzle}mm）より細い線は消えます。「細い線を太らせる」を入れてください。`);
+      const smash = plan.pieces.flatMap((p, i) => (hitBox(box(p), box(plan.crushed)) && this.and(p, plan.crushed).area() > 0.35 ? [i] : []));
+      if (smash.length) add('warn', `細かい部分がつぶれるピースが${smash.length}個あります`, `線と線の間や小さな文字が、ノズルの太さ（${s.nozzle}mm）より細かいため、となりとくっつきます。パズルを大きくするか、絵を単純にしてください。`, smash);
+      else if (lost.length && s.thicken) add('ok', '細い線を太らせました', `ノズルの太さ（${s.nozzle}mm）より細い線を、印刷できる太さに直しています。`);
+      if (lost.length && !s.thicken) add('warn', '細すぎて印刷できない線があります', `ノズルの太さ（${s.nozzle}mm）より細い線は消えます。「細かい印刷設定」の「細い線を太らせる」を入れてください。`);
 
       const low = plan.tiers[0].top;
       if (low < 1.6) add('warn', `いちばん薄いところが${low.toFixed(1)}mmです`, '反ったり折れたりしやすくなります。土台を厚くするか、彫り込みを浅くしてください。');
       const off = plan.tiers.filter((t) => Math.abs(t.top / s.layer - Math.round(t.top / s.layer)) > 0.02);
-      if (off.length) add('warn', '高さが積層の厚みで割り切れません', `1層${s.layer}mmの倍数でない高さは、印刷時に丸められます。`);
+      if (off.length) {
+        add('warn', '高さが積層の厚みで割り切れません', `1層${s.layer}mmの倍数でない高さは、印刷時に丸められます。`);
+        checks.at(-1)!.fixes = [{ label: '高さを合わせる', kind: 'snap' }];
+      }
 
       const arr = this.arrange(doc, plan);
       if (arr.over.length) add('bad', '印刷台に載らないピースがあります', `印刷台（${s.bedW}×${s.bedD}mm）より大きいピースです。数を増やすか、サイズを小さくしてください。`, arr.over);
       else add('ok', `ピースは印刷台${arr.plates}枚に収まります`, `${s.bedW}×${s.bedD}mmの印刷台に、3mmずつ離して並べます。`);
       if (s.tray) {
-        const b = bounds(this.rings(this.trayParts(doc, plan).sections[0].c)), w = b[2] - b[0], h = b[3] - b[1];
-        const fits = (w <= s.bedW && h <= s.bedD) || (h <= s.bedW && w <= s.bedD);
-        if (!fits) add('warn', 'トレイが印刷台に載りません', `トレイは${w.toFixed(0)}×${h.toFixed(0)}mmです。パズルを小さくするか、トレイを外してください。`);
+        const b = bounds(this.trayCut(doc, plan).outer), w = b[2] - b[0], h = b[3] - b[1];
+        const need = (W: number, D: number) => Math.min(W / w, D / h);
+        const best = Math.max(need(s.bedW, s.bedD), need(s.bedD, s.bedW));
+        if (best < 1) {
+          add('bad', 'トレイが印刷台に載りません', `トレイは${w.toFixed(0)}×${h.toFixed(0)}mm、印刷台は${s.bedW}×${s.bedD}mmです。全体を縮めるか、ピースだけを印刷する場合はトレイを外してください。`);
+          const extra = 2 * s.trayWall + 1;
+          checks.at(-1)!.fixes = [{ label: '載る大きさに縮める', kind: 'shrink', scale: Math.max(
+            Math.min((s.bedW - extra) / (w - extra), (s.bedD - extra) / (h - extra)), Math.min((s.bedD - extra) / (w - extra), (s.bedW - extra) / (h - extra))) }, { label: 'トレイを外す', kind: 'no-tray' }];
+        }
       }
 
-      const swapOk = plan.tiers.every((t) => t.colors.length <= 1) && plan.tiers.length > 1 && plan.tiers[0].top >= s.base - 1e-6;
-      const used = plan.tiers.filter((t) => t.colors.length);
-      const swaps = swapOk ? used.slice(1).map((t, i) => {
-        const z = used[i].top;
-        return { z, layer: Math.round(z / s.layer) + 1, hex: doc.colors.find((c) => c.id === t.colors[0].id)?.hex ?? s.baseHex };
-      }) : null;
+      const grams = (m: Mesh, p: Ring[], v: number) => {
+        // 外側の壁2周と上下の面は詰まっていて、中だけが15%になるとして見積もる
+        const a = p.reduce((q, r) => q + Math.abs(area(r)), 0), len = p.reduce((q, r) => q + perimeter(r), 0);
+        const core = Math.max(0, a - len * 0.9) * Math.max(0, v / a - 9 * s.layer);
+        return m.tris.length ? ((v - 0.85 * core) / 1000) * 1.24 : 0;
+      };
+      const swaps = this.swapSteps(doc, plan);
       return {
+        grams: solid.pieces.reduce((q, m, i) => q + grams(m, plan.layout.pieces[i], solid.volumes[i]), 0),
+        // 底の1.6mmとふちは、ほぼ全部が壁と面なので詰まっているとみなす
+        trayGrams: (solid.trayVolume / 1000) * 1.24 * 0.92,
         checks, pieceCount: plan.pieces.length, plates: arr.plates,
         volume: solid.volumes.reduce((a, b) => a + b, 0), trayVolume: solid.trayVolume,
         size: [plan.layout.width, plan.layout.height, plan.tiers.at(-1)!.top], minPiece, swaps,
       };
     } finally { this.sweep(); }
+  }
+
+  /** 1色のプリンターで、途中のフィラメント交換だけで色分けする手順。できない高さの組み合わせなら null */
+  private swapSteps(doc: Doc, plan: Plan): Inspection['swaps'] {
+    const s = doc.settings;
+    const seen = plan.tiers.map((t) => ({ top: t.top, colors: t.colors.filter((c) => c.section.area() > 1) })).filter((t) => t.colors.length);
+    if (!seen.length || seen.some((t) => t.colors.length > 1)) return null;
+    const hexOf = (id: number) => doc.colors.find((c) => c.id === id)?.hex ?? s.baseHex;
+    const steps: NonNullable<Inspection['swaps']>['steps'] = [];
+    const first = seen[0];
+    let z = 0, hex = s.baseHex;
+    const change = (to: string, at: number) => {
+      if (to === hex) return;
+      steps.push({ z: at, layer: Math.round(at / s.layer) + 1, hex: to });
+      hex = to;
+    };
+    for (const t of seen) {
+      const id = t.colors[0].id;
+      // 絵が板を全部覆うときは、土台の上面で、いちばん低い色に替える
+      const at = t === first ? Math.min(s.base, t.top - SKIN) : z;
+      if (id !== -1 || t !== first) change(hexOf(id), at);
+      z = t.top;
+    }
+    return { start: s.baseHex, steps };
   }
 
   async export(doc: Doc, kind: ExportKind): Promise<ExportFile> {
@@ -570,7 +687,7 @@ export class Engine {
     try {
       if (kind === 'stl-fit') return { name: 'はめ合いテスト.stl', data: this.fitTest(doc.settings), mime: STL };
       const plan = this.getPlan(doc), s = doc.settings;
-      if (kind === '3mf' || kind === 'stl-colors') return await this.exportColors(doc, plan, kind, name);
+      if (kind === '3mf-prusa' || kind === '3mf-bambu' || kind === 'stl-colors') return await this.exportColors(doc, plan, kind, name);
       const solid = this.getSolids(doc);
       const still = (m: Mesh): Placed => ({ mesh: m, dx: 0, dy: 0 });
       const n3 = (i: number) => String(i + 1).padStart(3, '0');
@@ -595,21 +712,23 @@ export class Engine {
     } finally { this.sweep(); }
   }
 
-  private async exportColors(doc: Doc, plan: Plan, kind: '3mf' | 'stl-colors', name: string): Promise<ExportFile> {
+  private async exportColors(doc: Doc, plan: Plan, kind: '3mf-prusa' | '3mf-bambu' | 'stl-colors', name: string): Promise<ExportFile> {
     const colors = [{ id: -1, name: '土台', hex: doc.settings.baseHex }, ...doc.colors.map((c, i) => ({ id: c.id, name: `色${i + 1}`, hex: c.hex }))];
     const at = new Map(colors.map((c, i) => [c.id, i]));
     const arr = this.arrange(doc, plan);
     // 印刷台が複数になるときは、横に並べて置く
     const gapX = doc.settings.bedW + 30;
-    const items: ColoredItem[] = plan.pieces.map((_, i) => ({
+    const cuts = this.getCuts(doc, plan);
+    const items: ColoredItem[] = cuts.map((cut, i) => ({
       name: `ピース${i + 1}`,
-      parts: this.colorParts(doc, plan, i).map((q) => ({ color: at.get(q.color)!, mesh: toMesh(this.t(this.merge(q.slabs).simplify(0.002))) })),
+      parts: byColor(cut.parts).map(([color, list]) => ({ color: at.get(color)!, mesh: join(list.map((q) => this.mesh(q))) })),
       dx: arr.offset[i].dx + arr.offset[i].plate * gapX, dy: arr.offset[i].dy,
     }));
-    if (kind === '3mf') {
+    if (kind !== 'stl-colors') {
+      const flavor = kind === '3mf-prusa' ? 'prusa' : 'bambu';
       const solid = this.getSolids(doc);
       if (solid.tray) items.push({ name: 'トレイ', parts: [{ color: 0, mesh: solid.tray }], dx: arr.plates * gapX + 10, dy: 10 });
-      return { name: `${name}.3mf`, data: await threeMF(items, colors, doc.name), mime: 'model/3mf' };
+      return { name: `${name}_${flavor === 'prusa' ? 'PrusaSlicer' : 'BambuStudio'}用.3mf`, data: await threeMF(items, colors, doc.name, flavor), mime: 'model/3mf' };
     }
     const files = [];
     for (let p = 0; p < arr.plates; p++) for (const [k, c] of colors.entries()) {
@@ -627,14 +746,14 @@ export class Engine {
     const L = Math.max(16, Math.min(40, cell));
     [0.1, 0.15, 0.2, 0.25, 0.3, 0.4].forEach((gap, k) => {
       const cells = this.pair(L, s, gap);
-      const label = this.cs(digitRings(String(gap), Math.min(6, L * 0.3), 0.8).map((r) => r.map((v, i) => v + (i % 2 ? L * 0.16 : L * 0.42))));
+      const label = this.loops(this.cs(digitRings(String(gap), Math.min(6, L * 0.3), 0.8).map((r) => r.map((v, i) => (i % 2 ? L * 0.84 - v : v + L * 0.42)))), L).map(turn);
       cells.forEach((c, j) => {
-        const p = this.grow(this.cs([c]), -gap / 2, 'Miter');
-        const slabs: Manifold[] = [];
-        const foot = s.foot ? this.grow(p, -s.foot, 'Miter') : p;
-        slabs.push(this.slab(foot, 0, s.layer), this.slab(p, s.layer, s.base - 0.4));
-        slabs.push(this.slab(j ? p : this.sub(p, label), s.base - 0.4, s.base));
-        items.push({ mesh: toMesh(this.t(this.merge(slabs).simplify(0.004))), dx: 5 + (k % 3) * (2 * L + 6) + j * 5, dy: 5 + Math.floor(k / 3) * (L + 8) });
+        const p = this.grow(this.grow(this.cs([c]), -gap / 2 - TINY, 'Miter'), TINY);
+        const loops = this.loops(p, L), top = s.base - 0.4, slabs: Slab[] = [];
+        if (s.foot) slabs.push({ z0: 0, z1: s.layer, loops: this.loops(this.clean(p, s.foot + TINY, s.foot), L) });
+        slabs.push({ z0: s.foot ? s.layer : 0, z1: j ? s.base : top, loops });
+        if (!j) slabs.push({ z0: top, z1: s.base, loops: [...loops, ...label] });
+        items.push({ mesh: this.mesh(slabs), dx: 5 + (k % 3) * (2 * L + 6) + j * 5, dy: 5 + Math.floor(k / 3) * (L + 8) });
       });
     });
     return stl(items);
@@ -663,33 +782,37 @@ const box = (c: CS): Box => {
   return b;
 };
 
-/** 書き出しの精度（単精度）で同じ位置になる頂点を1つにまとめ、つぶれた三角形を除く */
-const toMesh = (m: Manifold): Mesh => {
-  const g = m.getMesh(), n = g.numProp, p = g.vertProperties, count = p.length / n;
-  const verts: number[] = [], remap = new Uint32Array(count), seen = new Map<string, number>();
-  for (let i = 0; i < count; i++) {
-    const x = p[n * i], y = p[n * i + 1], z = p[n * i + 2], k = `${x},${y},${z}`;
-    let id = seen.get(k);
-    if (id === undefined) { seen.set(k, (id = seen.size)); verts.push(x, y, z); }
-    remap[i] = id;
-  }
-  const tris: number[] = [];
-  for (let i = 0; i < g.triVerts.length; i += 3) {
-    const a = remap[g.triVerts[i]], b = remap[g.triVerts[i + 1]], c = remap[g.triVerts[i + 2]];
-    if (a !== b && b !== c && a !== c) tris.push(a, b, c);
-  }
-  return { verts: Float32Array.from(verts), tris: Uint32Array.from(tris) };
-};
-/** 表示用。重なりの計算を省くため、段ごとの立体をそのまま並べる */
-const soup = (list: Manifold[]): Float32Array => {
-  const all = list.map((m) => m.getMesh());
-  const o = new Float32Array(all.reduce((s, g) => s + g.triVerts.length * 3, 0));
-  let k = 0;
-  for (const g of all) for (const v of g.triVerts) for (let c = 0; c < 3; c++) o[k++] = g.vertProperties[v * g.numProp + c];
+const turn = (r: Ring): Ring => {
+  const o: Ring = [];
+  for (let i = r.length - 2; i >= 0; i -= 2) o.push(r[i], r[i + 1]);
   return o;
 };
-const model = (parts: Part[], rings: Ring[], h: number): PieceModel => {
+const byColor = (parts: PieceCut['parts']): [number, Slab[][]][] => {
+  const m = new Map<number, Slab[][]>();
+  for (const p of parts) m.set(p.color, [...(m.get(p.color) ?? []), p.slabs]);
+  return [...m];
+};
+const join = (list: Mesh[]): Mesh => {
+  const verts = new Float32Array(list.reduce((s, m) => s + m.verts.length, 0)), tris = new Uint32Array(list.reduce((s, m) => s + m.tris.length, 0));
+  let v = 0, t = 0;
+  for (const m of list) {
+    verts.set(m.verts, v);
+    m.tris.forEach((q, i) => { tris[t + i] = q + v / 3; });
+    v += m.verts.length;
+    t += m.tris.length;
+  }
+  return { verts, tris };
+};
+const soup = (list: Mesh[]): Float32Array => {
+  const o = new Float32Array(list.reduce((s, m) => s + m.tris.length * 3, 0));
+  let k = 0;
+  for (const m of list) for (const v of m.tris) for (let c = 0; c < 3; c++) o[k++] = m.verts[3 * v + c];
+  return o;
+};
+const mergeParts = (parts: PieceCut['parts'], mesh: (s: Slab[]) => Mesh): Part[] =>
+  byColor(parts).map(([color, list]) => ({ color, pos: soup(list.map(mesh)) }));
+const model = (parts: Part[], rings: Ring[], h: number, up = false): PieceModel => {
   const b = bounds(rings);
-  const bx: Box = [b[0], h - b[3], b[2], h - b[1]];
+  const bx: Box = up ? b : [b[0], h - b[3], b[2], h - b[1]];
   return { parts, box: bx, cx: (bx[0] + bx[2]) / 2, cy: (bx[1] + bx[3]) / 2 };
 };

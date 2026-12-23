@@ -66,8 +66,14 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 372px; min-height: 0
 .views { position: absolute; z-index: 3; right: 12px; top: 12px; display: flex; background: #fff; border-radius: 8px; padding: 3px; }
 .views button { border: 0; background: none; border-radius: 6px; padding: 5px 13px; }
 .views button[aria-pressed="true"] { background: var(--ink); color: #fff; }
-.busy-mark { position: absolute; z-index: 3; left: 50%; top: 14px; translate: -50%; padding: 5px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 14px; animation: late .5s; }
-@keyframes late { 0%, 90% { opacity: 0; } }
+.busy-mark { position: absolute; z-index: 3; left: 50%; top: 62px; translate: -50%; overflow: hidden; border-radius: 8px; background: var(--ink); color: #fff; font-size: 14px; white-space: nowrap; }
+.both .busy-mark { left: 75%; }
+.busy-mark div { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 14px; font-variant-numeric: tabular-nums; }
+.busy-mark button { border: 0; border-radius: 6px; background: none; color: var(--yellow); font-weight: 700; padding: 5px 10px; }
+.busy-mark button:hover { background: #ffffff1c; }
+.busy-mark > i { display: block; height: 3px; background: var(--yellow); }
+.stage3d canvas { transition: opacity .2s .3s; }
+.stage3d.stale canvas { opacity: .45; }
 .tools { position: absolute; z-index: 2; left: 10px; top: 50%; translate: 0 -50%; display: grid; background: #fff; border-radius: 10px; padding: 4px; }
 .tools button { display: grid; place-items: center; width: 50px; height: 50px; border: 0; border-radius: 7px; background: none; font-size: 12px; line-height: 1.2; }
 .tools button:hover { background: var(--tint); }
@@ -153,6 +159,7 @@ summary { cursor: pointer; color: var(--go); padding: 5px 0; }
 .checks[aria-busy] { opacity: .5; }
 .check-row { display: grid; grid-template-columns: 22px 1fr; gap: 8px; padding: 8px 0; font-size: 14px; }
 .check-row p { font-size: 13px; color: var(--soft); }
+.check-row .btns { margin-top: 7px; }
 .check-row.ok .icon { color: var(--go); } .check-row.warn .icon { color: var(--warn); } .check-row.bad .icon { color: var(--bad); }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin-top: 12px; font-size: 14px; }
 .facts dt { color: var(--soft); } .facts dd { margin: 0; font-variant-numeric: tabular-nums; }
@@ -183,11 +190,13 @@ summary { cursor: pointer; color: var(--go); padding: 5px 0; }
   #panel { padding: 14px 16px 28px; }
   .tools { top: auto; bottom: 6px; translate: 0; left: 6px; grid-auto-flow: column; }
   .tools button { width: 42px; height: 44px; font-size: 11px; }
-  .stage2d .zoom { display: none; }
+  .stage2d .zoom { right: 6px; bottom: 6px; } .stage2d .zoom button:not(:nth-child(2)) { display: none; } .zoom button { height: 52px; }
   .hero { gap: 10px; } .hero img { max-height: 30vh; }
   .views { top: 6px; right: 6px; }
   .views button { padding: 4px 9px; }
-  .options { left: 6px; top: 6px; max-width: calc(100% - 128px); padding: 3px 10px; gap: 3px 8px; font-size: 13px; }
+  .options { left: 6px; top: 6px; max-width: calc(100% - 126px); padding: 3px 8px; gap: 8px; font-size: 13px; flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; scrollbar-width: thin; }
+  .options > * { flex: none; } .options .choice.inline { display: flex; } .options button { padding: 6px 7px; }
+  .busy-mark, .both .busy-mark { left: 50%; top: 54px; font-size: 13px; }
   .options input[type="range"] { width: 84px; }
   .options .tip { display: none; }
 }

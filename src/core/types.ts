@@ -11,6 +11,8 @@ export interface Shape {
   color: number | null;
   /** 取り込み時だけ使う切り抜き。整形後はなくなる */
   clips?: { rings: Ring[]; rule: FillRule }[];
+  /** 文字として置いた図形は、あとで打ち直せるように元の文字を覚えておく */
+  text?: { value: string; font: string; bold: boolean; mat: [number, number, number, number, number, number] };
 }
 
 export interface Color {
@@ -30,6 +32,8 @@ export interface Settings {
   width: number;
   height: number;
   lockRatio: boolean;
+  /** 比を保つときの、横÷縦 */
+  ratio: number;
   /** 絵のまわりの余白(mm) */
   margin: number;
   fit: 'contain' | 'cover';
@@ -112,6 +116,8 @@ export interface Check {
   detail: string;
   /** 該当するピースの番号（0始まり） */
   pieces?: number[];
+  /** その場で直せるときの直し方 */
+  fixes?: { label: string; kind: 'snap' | 'shrink' | 'no-tray'; scale?: number }[];
 }
 
 export interface Inspection {
@@ -120,13 +126,16 @@ export interface Inspection {
   plates: number;
   volume: number;
   trayVolume: number;
+  /** 中身15%で印刷したときの重さの目安(g) */
+  grams: number;
+  trayGrams: number;
   size: [number, number, number];
   minPiece: number;
   /** 色替え印刷の手順。できない場合は null */
-  swaps: { z: number; layer: number; hex: string }[] | null;
+  swaps: { start: string; steps: { z: number; layer: number; hex: string }[] } | null;
 }
 
-export type ExportKind = 'stl-plates' | 'stl-assembled' | 'stl-pieces' | 'stl-colors' | '3mf' | 'stl-tray' | 'stl-fit';
+export type ExportKind = 'stl-plates' | 'stl-assembled' | 'stl-pieces' | 'stl-colors' | '3mf-prusa' | '3mf-bambu' | 'stl-tray' | 'stl-fit';
 export interface ExportFile {
   name: string;
   data: Uint8Array<ArrayBuffer>;
@@ -134,7 +143,7 @@ export interface ExportFile {
 }
 
 export const DEFAULTS: Settings = {
-  board: 'round', width: 150, height: 150, lockRatio: true, margin: 5, fit: 'contain',
+  board: 'round', width: 150, height: 150, lockRatio: true, ratio: 1, margin: 5, fit: 'contain',
   base: 3, baseHex: '#f4f1e8',
   layout: 'grid', tab: 'classic', count: 24, seed: 1, tabSize: 1, jitter: 0.5,
   gap: 0.2, layer: 0.2, nozzle: 0.4, foot: 0.15, thicken: true, numbers: false,

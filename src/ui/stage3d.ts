@@ -159,6 +159,9 @@ export class Stage3D {
     this.draw();
   }
 
+  /** 計算し直しているあいだ、表示中の立体が古いことを示す */
+  set stale(on: boolean) { this.el.classList.toggle('stale', on && !!this.result); }
+
   setBed(w: number, d: number) { this.bedSize = [w, d]; }
 
   setMode(mode: 'puzzle' | 'plates', plates: { plate: number; dx: number; dy: number }[] | null) {

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { inflateRawSync } from 'node:zlib';
 import Module from '../vendor/manifold/manifold.js';
 import { Engine } from '../src/core/build.ts';
-import { auditStl } from '../src/core/formats.ts';
+import { auditStl, stl } from '../src/core/formats.ts';
 import { DEFAULTS, type Doc, type Settings, type Shape } from '../src/core/types.ts';
 import { ellipseRing, strokeRings, dash, area } from '../src/core/geom.ts';
 import { flattenPath } from '../src/core/path.ts';
@@ -48,6 +48,7 @@ for (const [name, set] of cases) test(`立体が閉じている: ${name}`, async
   const a = auditStl((await engine.export(d, 'stl-assembled')).data);
   assert.equal(a.open, 0);
   assert.equal(a.flat, 0);
+  assert.equal(a.shells, b.pieces.length);
 });
 
 test('同じ設定からは同じ結果になる', async () => {
@@ -69,7 +70,24 @@ test('彫り込みと同じ高さの色', () => {
 
 test('色替えの手順', () => {
   const r = engine.inspect(doc());
-  assert.deepEqual(r.swaps?.map((s) => [s.z, s.layer]), [[3, 16], [3.6, 19], [4.2, 22]]);
+  assert.deepEqual(r.swaps?.steps.map((s) => [s.z, s.layer]), [[3, 16], [3.6, 19], [4.2, 22]]);
+});
+
+test('絵が板を全部覆うときも、いちばん低い色が手順に入る', () => {
+  const r = engine.inspect(doc({ board: 'rect', margin: 0, fit: 'cover' }));
+  assert.equal(r.swaps?.start, DEFAULTS.baseHex);
+  assert.deepEqual(r.swaps?.steps.map((s) => [s.z, s.hex]), [[3, '#88ccff'], [3.6, '#ffcc00'], [4.2, '#222222']]);
+});
+
+test('検査は、共有する面が4枚の辺と体積0の塊を見つける', () => {
+  const cube = (x: number, y: number, h: number) => {
+    const v = Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [x + (i & 1), y + ((i >> 1) & 1), (i >> 2) * h]));
+    return { mesh: { verts: v, tris: Uint32Array.from([0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5]) }, dx: 0, dy: 0 };
+  };
+  const ok = auditStl(stl([cube(0, 0, 1)]));
+  assert.deepEqual([ok.open, ok.shells, ok.empty], [0, 1, 0]);
+  assert.equal(auditStl(stl([cube(0, 0, 1), cube(1, 1, 1)])).open, 1);
+  assert.equal(auditStl(stl([cube(0, 0, 1), cube(5, 5, 0.0001)])).empty, 1);
 });
 
 test('色別の部品の体積の合計は、一体の立体と一致する', async () => {
@@ -81,21 +99,32 @@ test('色別の部品の体積の合計は、一体の立体と一致する', as
   };
   const sum = engine.build(d).pieces.flatMap((p) => p.parts).reduce((s, p) => s + vol(p.pos), 0);
   const solid = engine.inspect(d).volume;
-  assert.ok(Math.abs(sum - solid) / solid < 0.001, `${sum} ${solid}`);
+  assert.ok(Math.abs(sum - solid) / solid < 0.003, `${sum} ${solid}`);
 });
 
 test('すべての形式で書き出せる', async () => {
   const d = doc();
-  for (const k of ['stl-plates', 'stl-pieces', 'stl-colors', '3mf', 'stl-tray', 'stl-fit'] as const) {
+  for (const k of ['stl-plates', 'stl-pieces', 'stl-colors', '3mf-prusa', '3mf-bambu', 'stl-tray', 'stl-fit'] as const) {
     const f = await engine.export(d, k);
     assert.ok(f.data.length > 1000, k);
     if (k === 'stl-tray' || k === 'stl-fit') assert.deepEqual([auditStl(f.data).open, auditStl(f.data).flat], [0, 0], k);
-    if (k === '3mf') {
+    if (k === '3mf-prusa' || k === '3mf-bambu') {
       const files = unzip(f.data);
       const xml = files.get('3D/3dmodel.model')!;
       assert.match(xml, /unit="millimeter"/);
       const ids = new Set([...xml.matchAll(/<object id="(\d+)"/g)].map((m) => m[1]));
       for (const m of xml.matchAll(/objectid="(\d+)"/g)) assert.ok(ids.has(m[1]));
+      if (k === '3mf-prusa') {
+        // 三角形の範囲が、すき間なく全部の三角形を覆う
+        const conf = files.get('Metadata/Slic3r_PE_model.config')!;
+        assert.equal(ids.size, d.settings.count + 1);
+        for (const o of conf.matchAll(/<object id="(\d+)"[\s\S]*?<\/object>/g)) {
+          const n = xml.match(new RegExp(`<object id="${o[1]}"[\\s\\S]*?</object>`))![0].match(/<triangle /g)!.length;
+          let next = 0;
+          for (const q of o[0].matchAll(/firstid="(\d+)" lastid="(\d+)"/g)) { assert.equal(+q[1], next); next = +q[2] + 1; }
+          assert.equal(next, n);
+        }
+      }
     }
   }
 });

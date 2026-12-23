@@ -323,7 +323,7 @@ export const FONTS: { id: string; name: string; css: string }[] = [
   { id: 'mincho', name: '明朝', css: '"Hiragino Mincho ProN","BIZ UDPMincho","Yu Mincho","Noto Serif CJK JP",serif' },
 ];
 
-/** 入力した文字を、中心が原点で高さ1の図形にする */
+/** 入力した文字を、中心が原点の図形にする。打ち直しても大きさが変わらないよう、書体の枠の高さを基準にする */
 export const textShape = async (text: string, font: string, bold: boolean): Promise<Ring[]> => {
   const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
   const css = `${bold ? 700 : 400} 200px ${FONTS.find((f) => f.id === font)?.css ?? 'sans-serif'}`;
@@ -340,6 +340,6 @@ export const textShape = async (text: string, font: string, bold: boolean): Prom
   lines.forEach((l, i) => c.fillText(l, w / 2 + 40, 160 + i * 240));
   const rings = traceAlpha(c.getImageData(0, 0, c.canvas.width, c.canvas.height));
   if (!rings.length) return [];
-  const b = bounds(rings), s = 1 / (b[3] - b[1]);
+  const b = bounds(rings), s = 1 / (180 * k);
   return rings.map((r) => r.map((v, i) => (v - (i % 2 ? (b[1] + b[3]) / 2 : (b[0] + b[2]) / 2)) * s));
 };

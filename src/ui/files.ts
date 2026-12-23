@@ -1,21 +1,47 @@
 import { autoHeights } from '../core/color.ts';
 import { bounds } from '../core/geom.ts';
 import { DEFAULTS, type Color, type Doc, type Settings, type Shape } from '../core/types.ts';
-import { importSvg, ImportError } from '../svg/import.ts';
+import { importSvg, ImportError, type Imported } from '../svg/import.ts';
+import { importPhoto } from '../svg/photo.ts';
+import { toast } from './dom.ts';
 import { engine } from './engine.ts';
 import { store } from './store.ts';
 
 const MAX_COLORS = 10;
 
-export const openSvg = async (text: string, name: string) => {
-  const r = await importSvg(text);
+/** 線どうしの交わりが多すぎる絵は、計算の途中で画面ごと落ちるおそれがある。先に見積もって断る */
+const tooHeavy = (r: Imported): boolean => {
+  const segs: number[][] = [];
+  let count = 0;
+  for (const s of r.shapes) for (const q of s.rings) count += q.length / 2;
+  if (count > 1.5e6) return true;
+  // 線に太さを付けた図形は細かい四角の集まりなので、輪郭が長いものだけを調べる
+  for (const s of r.shapes) for (const q of s.rings) if (q.length > 40) {
+    for (let i = 0, j = q.length - 2; i < q.length; j = i, i += 2) segs.push([q[j], q[j + 1], q[i], q[i + 1]]);
+  }
+  const n = segs.length, tries = 200000;
+  if (n < 500) return false;
+  const side = (a: number[], x: number, y: number) => (a[2] - a[0]) * (y - a[1]) - (a[3] - a[1]) * (x - a[0]);
+  let hit = 0;
+  for (let k = 0; k < tries; k++) {
+    const a = segs[(Math.random() * n) | 0], b = segs[(Math.random() * n) | 0];
+    if (side(a, b[0], b[1]) * side(a, b[2], b[3]) < 0 && side(b, a[0], a[1]) * side(b, a[2], a[3]) < 0) hit++;
+  }
+  return hit > 20 && ((hit / tries) * n * n) / 2 > 250000;
+};
+const HEAVY = () => new ImportError('この絵は細かすぎて、最後まで計算できません。描画ソフトで線や点の数を減らす（「パスの単純化」など）か、PNG画像として書き出したものを選んでください。');
+
+export const openSvg = async (text: string, name: string) => openArt(await importSvg(text), name);
+
+const openArt = async (r: Imported, name: string) => {
+  if (tooHeavy(r)) throw HEAVY();
   const ids = new Map<string, number>();
   const [x0, y0, x1, y1] = r.frame;
   const raw: Shape[] = r.shapes.map((s, i) => {
     if (!ids.has(s.hex)) ids.set(s.hex, ids.size + 1);
     return { id: i + 1, rings: s.rings, rule: s.rule, color: ids.get(s.hex)!, ...(s.clips ? { clips: s.clips } : {}) };
   });
-  const clean = await engine.normalize(raw, r.frame);
+  const clean = await engine.normalize(raw, r.frame).catch((e: Error) => { throw e.message === 'TOO_HEAVY' ? HEAVY() : e; });
   if (!clean.length) throw new ImportError('取り込める図形がありませんでした。別のSVGを選んでください。');
   // 扱いやすいよう、長いほうの辺を1000にそろえる
   const k = 1000 / Math.max(x1 - x0, y1 - y0);
@@ -32,9 +58,11 @@ export const openSvg = async (text: string, name: string) => {
     notes.unshift(`${before}色あったので、似た色をまとめて${colors.length}色にしました。`);
   }
   const base = fresh();
-  colors = autoHeights(colors, 'dark', base.layer);
+  colors = autoHeights({ shapes, colors }, 'front', base.layer);
+  const prev = store.doc;
   store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) } }));
   store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'fill', notes });
+  announce(name, prev);
 };
 
 /** プリンターに関する設定は、次に新しい絵を開いたときも引き継ぐ */
@@ -54,20 +82,27 @@ const fresh = (): Settings => {
   return st;
 };
 
+/** 別の絵を開いたとき、前の作業に戻れることを知らせる */
+const announce = (name: string, prev: Doc | null) => {
+  if (prev) toast(`「${name}」を開きました。前の作業には戻せます。`, { label: '前の作業に戻す', run: () => { while (store.canUndo && store.doc !== prev) store.undo(); } }, 12000);
+};
+
 export const wide = () => matchMedia('(min-width: 1180px)').matches;
 
 /** 絵の縦横比に合わせて、長いほうを150mmにする */
 const sized = (d: Doc): Doc => {
   const m = d.settings.margin * 2, L = 150 - m, k = L / Math.max(d.artW, d.artH);
-  return { ...d, settings: { ...d.settings, width: Math.round(d.artW * k + m), height: Math.round(d.artH * k + m) } };
+  return { ...d, settings: { ...d.settings, ...((w, h) => ({ width: w, height: h, ratio: w / h }))(Math.round(d.artW * k + m), Math.round(d.artH * k + m)) } };
 };
 
 export const openBlank = () => {
   const colors: Color[] = [
     { id: 1, hex: '#2f6fb5', height: 0.6 }, { id: 2, hex: '#f2b632', height: 1.2 }, { id: 3, hex: '#d8453a', height: 1.8 }, { id: 4, hex: '#2a2a30', height: 2.4 },
   ];
+  const prev = store.doc;
   store.open(sized({ name: 'パズル', artW: 1000, artH: 750, shapes: [], colors, settings: fresh() }));
   store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'brush', color: 1 });
+  announce('白い板', prev);
 };
 
 const KIND = 'jigsaw-3d';
@@ -90,7 +125,10 @@ export const parseProject = (text: string): Doc => {
   const shapes = d.shapes.map((s): Shape => {
     if (!Array.isArray(s.rings) || !s.rings.every((r) => Array.isArray(r) && r.length % 2 === 0 && r.every(Number.isFinite))) throw fail();
     if (s.color !== null && !ids.has(s.color)) throw fail();
-    return { id: num(s.id, 1, 1e9), rings: s.rings, rule: s.rule === 'evenodd' ? 'evenodd' : 'nonzero', color: s.color };
+    const t = s.text;
+    const text = t && typeof t.value === 'string' && typeof t.font === 'string' && Array.isArray(t.mat) && t.mat.length === 6 && t.mat.every(Number.isFinite)
+      ? { value: t.value.slice(0, 200), font: t.font.slice(0, 20), bold: !!t.bold, mat: t.mat } : null;
+    return { id: num(s.id, 1, 1e9), rings: s.rings, rule: s.rule === 'evenodd' ? 'evenodd' : 'nonzero', color: s.color, ...(text ? { text } : {}) };
   });
   const st = { ...DEFAULTS } as Record<string, unknown>;
   const lists: Partial<Record<keyof Settings, string[]>> = {
@@ -100,29 +138,35 @@ export const parseProject = (text: string): Doc => {
   for (const [k, def] of Object.entries(DEFAULTS)) {
     const v = (d.settings as unknown as Record<string, unknown> | undefined)?.[k];
     if (v === undefined || typeof v !== typeof def) continue;
-    if (typeof v === 'number') st[k] = num(v, ...(range[k as keyof Settings] ?? [0, 1e6]));
+    if (typeof v === 'number') st[k] = num(v, ...(range[k as keyof Settings] ?? [0, 1e9]));
     else if (typeof v === 'string') st[k] = k === 'baseHex' ? hex(v) : lists[k as keyof Settings]?.includes(v) ? v : def;
     else st[k] = v;
   }
+  if (!(d.settings as Partial<Settings> | undefined)?.ratio) st.ratio = (st.width as number) / (st.height as number);
   return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings };
 };
 
 /** 設定できる範囲 */
 export const LIMITS = {
-  width: [30, 500], height: [30, 500], margin: [0, 40], base: [1.2, 10], count: [2, 300], tabSize: [0.6, 1.3], jitter: [0, 1],
+  ratio: [0.01, 100], width: [30, 500], height: [30, 500], margin: [0, 40], base: [1.2, 10], count: [2, 300], tabSize: [0.6, 1.3], jitter: [0, 1],
   gap: [0, 0.8], layer: [0.08, 0.4], nozzle: [0.2, 0.8], foot: [0, 0.4], trayWall: [2, 12], bedW: [80, 600], bedD: [80, 600],
 } satisfies Partial<Record<keyof Settings, [number, number]>>;
 
 export const openProject = (text: string) => {
-  store.open(parseProject(text));
+  const d = parseProject(text), prev = store.doc;
+  store.open(d);
   store.setUi({ step: 2, view: wide() ? 'both' : '2d' });
+  announce(d.name, prev);
 };
 
 export const openFile = async (f: File) => {
   if (f.size > 20e6) throw new ImportError('ファイルが大きすぎます（20MBまで）。絵を単純にしてから書き出してください。');
   let text: string;
   if (/\.svgz$/i.test(f.name)) text = await new Response(f.stream().pipeThrough(new DecompressionStream('gzip'))).text().catch(() => { throw new ImportError('このSVGZファイルは壊れているようです。'); });
-  else if (/\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(f.name)) throw new ImportError('写真や画像は読み込めません。SVG形式の絵を選んでください。');
+  else if (/\.(png|jpe?g|gif|webp|bmp|avif|heic)$/i.test(f.name) || f.type.startsWith('image/') && f.type !== 'image/svg+xml') {
+    await openArt(await importPhoto(f), f.name.replace(/\.[^.]+$/, ''));
+    return;
+  }
   else text = await f.text();
   if (/\.json$/i.test(f.name) || /^\s*\{/.test(text)) openProject(text);
   else await openSvg(text, f.name.replace(/\.[^.]+$/, ''));

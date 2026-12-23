@@ -4,6 +4,9 @@ import type { Box } from '../core/geom.ts';
 /** 新しい依頼に置き換わったので、結果が不要になったことを表す */
 export class Stale extends Error {}
 
+/** 利用者が中止した */
+export class Cancelled extends Error {}
+
 interface Job { op: string; args: unknown[]; key: string; ok: (v: never) => void; ng: (e: Error) => void }
 
 /** 重い計算を裏側（Web Worker）に任せる窓口。同じ種類の依頼は最新のものだけ計算する */
@@ -15,14 +18,17 @@ class EngineClient {
   private revs = new WeakMap<Shape[], number>();
   private revSeq = 0;
   private sent = -1;
-  onBusy: (busy: boolean) => void = () => {};
+  /** 計算を始めたときと、全部終わったときに呼ぶ */
+  onBusy: (op: string | null) => void = () => {};
+  onProgress: (label: string, ratio: number) => void = () => {};
 
   constructor() { this.start(); }
 
   private start() {
     this.sent = -1;
     this.worker = new Worker('worker.js', { type: 'module' });
-    this.worker.onmessage = (e: MessageEvent<{ id: number; result: never; error?: string }>) => {
+    this.worker.onmessage = (e: MessageEvent<{ id: number; result: never; error?: string; progress?: { label: string; ratio: number } }>) => {
+      if (e.data.progress) { this.onProgress(e.data.progress.label, e.data.progress.ratio); return; }
       if (e.data.id !== this.seq || !this.current) return;
       const job = this.current;
       this.current = null;
@@ -45,10 +51,22 @@ class EngineClient {
     };
   }
 
+  /** 進行中と待機中の計算をすべてやめる */
+  cancel() {
+    const jobs = [...(this.current ? [this.current] : []), ...this.queue];
+    this.current = null;
+    this.queue = [];
+    this.worker.terminate();
+    this.start();
+    this.onBusy(null);
+    for (const j of jobs) j.ng(new Cancelled());
+    return jobs.map((j) => j.op);
+  }
+
   private next() {
     if (this.current) return;
     const job = this.queue.shift();
-    this.onBusy(!!job);
+    this.onBusy(job?.op ?? null);
     if (!job) return;
     this.current = job;
     const args = job.args.slice();

@@ -29,8 +29,10 @@ class Store {
     step: 1, view: '2d', tool: 'fill', color: null, selection: [], brush: 4, textSize: 16,
     text: 'なまえ', font: 'round', bold: true, fillScope: 'part', notes: [],
   };
-  private past: Doc[] = [];
-  private future: Doc[] = [];
+  private past: (Doc | null)[] = [];
+  private future: (Doc | null)[] = [];
+  /** 計算を中止した絵。「もう一度計算」を押すか、内容が変わるまで計算しない */
+  halted: Doc | null = null;
   private tag = '';
   private tagTime = 0;
   /** 絵を開くたびに増える番号 */
@@ -45,11 +47,12 @@ class Store {
     queueMicrotask(() => { this.queued = false; for (const f of this.subs) f(); });
   }
 
-  /** 新しい絵を開く。取り消しの記録は消える */
+  /** 別の絵を開く。前の絵には「元に戻す」で戻れる */
   open(doc: Doc | null) {
     this.session++;
+    if (this.doc) this.past.push(this.doc);
     this.doc = doc;
-    this.past = [];
+    this.tag = '';
     this.future = [];
     this.layout = null;
     this.ui = { ...this.ui, selection: [], color: doc?.colors[0]?.id ?? null, notes: [] };
@@ -68,8 +71,10 @@ class Store {
     this.future = [];
     this.set(doc);
   }
-  set(doc: Doc) {
+  set(doc: Doc | null) {
+    if (!doc || !this.doc || doc.artW !== this.doc.artW || doc.artH !== this.doc.artH) { this.layout = null; this.session++; }
     this.doc = doc;
+    if (!doc) { this.ui.selection = []; this.ui.step = 1; this.emit(); return; }
     const ids = new Set(doc.shapes.map((s) => s.id));
     this.ui.selection = this.ui.selection.filter((i) => ids.has(i));
     if (this.ui.color === null || !doc.colors.some((c) => c.id === this.ui.color)) this.ui.color = doc.colors[0]?.id ?? null;
@@ -83,11 +88,11 @@ class Store {
   get canRedo() { return this.future.length > 0; }
   undo() {
     const d = this.past.pop();
-    if (d && this.doc) { this.future.push(this.doc); this.tag = ''; this.set(d); }
+    if (d !== undefined) { this.future.push(this.doc); this.tag = ''; this.set(d); }
   }
   redo() {
     const d = this.future.pop();
-    if (d && this.doc) { this.past.push(this.doc); this.tag = ''; this.set(d); }
+    if (d !== undefined) { this.past.push(this.doc); this.tag = ''; this.set(d); }
   }
 }
 export const store = new Store();

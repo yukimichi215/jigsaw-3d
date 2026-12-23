@@ -4,7 +4,9 @@ import type { Doc, Shape } from './core/types.ts';
 
 const ready = Module({ locateFile: () => new URL('manifold.wasm', self.location.href).href }).then((w) => {
   w.setup();
-  return new Engine(w);
+  const en = new Engine(w);
+  en.onProgress = (label, ratio) => self.postMessage({ progress: { label, ratio } });
+  return en;
 });
 
 let shapes: Shape[] = [];

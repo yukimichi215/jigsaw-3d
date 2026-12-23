@@ -28,11 +28,16 @@ export const stl = (items: Placed[]): Uint8Array<ArrayBuffer> => {
 
 export interface ColoredItem { name: string; parts: { mesh: Mesh; color: number }[]; dx: number; dy: number }
 
-/** 3MF。ピースを部品のまとまりとして持ち、部品ごとに色が付く */
-export const threeMF = async (items: ColoredItem[], colors: { name: string; hex: string }[], title: string) => {
-  const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-    // XMLに書けない制御文字を除く
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+const TYPES = '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="text/xml"/></Types>';
+const RELS = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+
+/**
+ * 色つきの3MF。部品の持ち方がソフトによってちがうため、2種類を作り分ける。
+ * prusa：1ピースを1つの形にまとめ、どの三角形がどの色かを設定ファイルで伝える。
+ * bambu：1ピースを、色ごとの部品を持つ1つのまとまりとして書く。
+ */
+export const threeMF = async (items: ColoredItem[], colors: { name: string; hex: string }[], title: string, flavor: 'prusa' | 'bambu') => {
+  const esc = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
   const f = (v: number) => String(+v.toFixed(5));
   const out: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
@@ -40,53 +45,102 @@ export const threeMF = async (items: ColoredItem[], colors: { name: string; hex:
     ...colors.map((c) => `<base name="${esc(c.name)}" displaycolor="${c.hex.toUpperCase()}FF"/>`),
     '</basematerials>',
   ];
+  const build: string[] = [], conf: string[] = [];
+  const meta = (type: string, key: string, value: string | number) => `<metadata${type && ` type="${type}"`} key="${key}" value="${esc(String(value))}"/>`;
   let id = 2;
-  const build: string[] = [];
-  for (const it of items) {
-    const ids: number[] = [];
-    for (const { mesh, color } of it.parts) {
-      const s: string[] = [`<object id="${id}" type="model" name="${esc(`${it.name} ${colors[color].name}`)}" pid="1" pindex="${color}"><mesh><vertices>`];
-      for (let i = 0; i < mesh.verts.length; i += 3) s.push(`<vertex x="${f(mesh.verts[i])}" y="${f(mesh.verts[i + 1])}" z="${f(mesh.verts[i + 2])}"/>`);
-      s.push('</vertices><triangles>');
-      for (let i = 0; i < mesh.tris.length; i += 3) s.push(`<triangle v1="${mesh.tris[i]}" v2="${mesh.tris[i + 1]}" v3="${mesh.tris[i + 2]}"/>`);
-      s.push('</triangles></mesh></object>');
-      out.push(s.join(''));
-      ids.push(id++);
+  const mesh = (parts: ColoredItem['parts'], name: string) => {
+    const s = [`<object id="${id}" type="model" name="${esc(name)}" pid="1" pindex="${parts[0].color}"><mesh><vertices>`], t: string[] = [];
+    let base = 0;
+    for (const { mesh: m, color } of parts) {
+      for (let i = 0; i < m.verts.length; i += 3) s.push(`<vertex x="${f(m.verts[i])}" y="${f(m.verts[i + 1])}" z="${f(m.verts[i + 2])}"/>`);
+      for (let i = 0; i < m.tris.length; i += 3) t.push(`<triangle v1="${m.tris[i] + base}" v2="${m.tris[i + 1] + base}" v3="${m.tris[i + 2] + base}" pid="1" p1="${color}"/>`);
+      base += m.verts.length / 3;
     }
-    out.push(`<object id="${id}" type="model" name="${esc(it.name)}"><components>${ids.map((i) => `<component objectid="${i}"/>`).join('')}</components></object>`);
-    build.push(`<item objectid="${id++}" transform="1 0 0 0 1 0 0 0 1 ${f(it.dx)} ${f(it.dy)} 0"/>`);
+    out.push([...s, '</vertices><triangles>', ...t, '</triangles></mesh></object>'].join(''));
+    return id++;
+  };
+  for (const it of items) {
+    const partName = (c: number) => `${colors[c].name} ${colors[c].hex}`;
+    let top: number;
+    if (flavor === 'prusa') {
+      top = mesh(it.parts, it.name);
+      let n = 0;
+      conf.push(`<object id="${top}" instances_count="1">${meta('object', 'name', it.name)}${meta('object', 'extruder', it.parts[0].color + 1)}`,
+        ...it.parts.map((p) => {
+          const first = n, count = p.mesh.tris.length / 3;
+          n += count;
+          return `<volume firstid="${first}" lastid="${n - 1}">${meta('volume', 'name', partName(p.color))}${meta('volume', 'volume_type', 'ModelPart')}${meta('volume', 'extruder', p.color + 1)}</volume>`;
+        }), '</object>');
+    } else {
+      const ids = it.parts.map((p) => mesh([p], `${it.name} ${partName(p.color)}`));
+      top = id++;
+      out.push(`<object id="${top}" type="model" name="${esc(it.name)}"><components>${ids.map((i) => `<component objectid="${i}"/>`).join('')}</components></object>`);
+      conf.push(`<object id="${top}">${meta('', 'name', it.name)}${meta('', 'extruder', it.parts[0].color + 1)}`,
+        ...it.parts.map((p, i) => `<part id="${ids[i]}" subtype="normal_part">${meta('', 'name', partName(p.color))}${meta('', 'extruder', p.color + 1)}</part>`), '</object>');
+    }
+    build.push(`<item objectid="${top}" transform="1 0 0 0 1 0 0 0 1 ${f(it.dx)} ${f(it.dy)} 0"/>`);
   }
   out.push(`</resources><build>${build.join('')}</build></model>`);
   const enc = (s: string) => new TextEncoder().encode(s);
   return zip([
-    { name: '[Content_Types].xml', data: enc('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>') },
-    { name: '_rels/.rels', data: enc('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>') },
+    { name: '[Content_Types].xml', data: enc(TYPES) },
+    { name: '_rels/.rels', data: enc(RELS) },
     { name: '3D/3dmodel.model', data: enc(out.join('\n')) },
+    { name: flavor === 'prusa' ? 'Metadata/Slic3r_PE_model.config' : 'Metadata/model_settings.config', data: enc(`<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${conf.join('\n')}\n</config>`) },
   ]);
 };
 
-/** 書き出すSTLを読み直して検査する。戻り値は、閉じていない辺とつぶれた三角形の数 */
-export const auditStl = (d: Uint8Array): { open: number; flat: number; tris: number } => {
+export interface Audit {
+  /** 「ちょうど2枚の面が、逆向きに共有する」になっていない辺の数 */
+  open: number;
+  /** つぶれた三角形の数 */
+  flat: number;
+  tris: number;
+  /** つながった塊の数と、体積がほぼ0の塊の数 */
+  shells: number;
+  empty: number;
+}
+
+/** 書き出すSTLを読み直して検査する */
+export const auditStl = (d: Uint8Array): Audit => {
   const v = new DataView(d.buffer, d.byteOffset, d.byteLength), n = v.getUint32(80, true);
-  const ids = new Map<string, number>(), edges = new Map<number, number>();
+  // 座標から頂点番号を引く表。文字列を使うより数倍速い
+  const cap = 2 ** Math.ceil(Math.log2(Math.max(64, n * 3))), slots = new Int32Array(cap).fill(-1), bits = new DataView(new ArrayBuffer(4));
+  const vertex = (x: number, y: number, z: number): number => {
+    let h = 0;
+    for (const q of [x, y, z]) { bits.setFloat32(0, q + 0); h = Math.imul(h ^ bits.getUint32(0), 0x9e3779b1); h ^= h >>> 15; }
+    for (let k = h & (cap - 1); ; k = (k + 1) & (cap - 1)) {
+      const i = slots[k];
+      if (i < 0) { slots[k] = pos.length / 3; link.push(slots[k]); pos.push(x, y, z); return slots[k]; }
+      if (pos[3 * i] === x && pos[3 * i + 1] === y && pos[3 * i + 2] === z) return i;
+    }
+  };
+  const edges = new Map<number, number>(), pos: number[] = [], link: number[] = [], tri: number[] = [];
+  const root = (i: number): number => { while (link[i] !== i) i = link[i] = link[link[i]]; return i; };
   let flat = 0;
   const M = 67108864;
   for (let t = 0; t < n; t++) {
     const id: number[] = [];
     for (let k = 0; k < 3; k++) {
       const o = 84 + t * 50 + 12 + 12 * k;
-      const key = `${v.getFloat32(o, true)},${v.getFloat32(o + 4, true)},${v.getFloat32(o + 8, true)}`;
-      let i = ids.get(key);
-      if (i === undefined) ids.set(key, (i = ids.size));
-      id.push(i);
+      id.push(vertex(v.getFloat32(o, true), v.getFloat32(o + 4, true), v.getFloat32(o + 8, true)));
     }
     if (id[0] === id[1] || id[1] === id[2] || id[0] === id[2]) { flat++; continue; }
+    tri.push(...id);
+    link[root(id[0])] = root(id[1]);
+    link[root(id[1])] = root(id[2]);
     for (let k = 0; k < 3; k++) {
+      // 前向きは1、後ろ向きは1000として数える。正しい辺は必ず1001になる
       const a = id[k], b = id[(k + 1) % 3], key = a < b ? a * M + b : b * M + a;
-      edges.set(key, (edges.get(key) ?? 0) + (a < b ? 1 : -1));
+      edges.set(key, (edges.get(key) ?? 0) + (a < b ? 1 : 1000));
     }
   }
   let open = 0;
-  for (const c of edges.values()) if (c) open++;
-  return { open, flat, tris: n };
+  for (const c of edges.values()) if (c !== 1001) open++;
+  const vol = new Map<number, number>();
+  for (let i = 0; i < tri.length; i += 3) {
+    const r = root(tri[i]), o = 3 * r, p = (k: number, c: number) => pos[3 * tri[i + k] + c] - pos[o + c];
+    vol.set(r, (vol.get(r) ?? 0) + (p(0, 0) * (p(1, 1) * p(2, 2) - p(1, 2) * p(2, 1)) - p(0, 1) * (p(1, 0) * p(2, 2) - p(1, 2) * p(2, 0)) + p(0, 2) * (p(1, 0) * p(2, 1) - p(1, 1) * p(2, 0))) / 6);
+  }
+  return { open, flat, tris: n, shells: vol.size, empty: [...vol.values()].filter((q) => q < 0.01).length };
 };

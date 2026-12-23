@@ -1,8 +1,8 @@
 import { area, bounds, ellipseRing, inRing, strokeRings, thin, type Mat, applyMat } from '../core/geom.ts';
 import { boardRing } from '../core/board.ts';
 import type { Doc, LayoutResult, Ring, Shape } from '../core/types.ts';
-import { textShape } from '../svg/import.ts';
 import { h, s, toast, icon } from './dom.ts';
+import { makeText, shiftShape } from './edit.ts';
 import { engine } from './engine.ts';
 import { nextId, store } from './store.ts';
 
@@ -54,6 +54,11 @@ export class Stage2D {
   private space = false;
   private hero = h('div', { class: 'hero' }, h('img', { src: 'hero.svg', alt: '' }), h('p', {}, 'SVGの絵を、3Dプリンターで作れるジグソーパズルに'));
   highlight: number[] = [];
+  /** 上に重なる道具の設定欄の下端。絵が隠れないように空ける */
+  topInset: () => number = () => 0;
+  /** 自動で全体表示にしている間は、まわりの部品の大きさが変わったら合わせ直す */
+  private auto = true;
+  private inset = 0;
 
   constructor() {
     const defs = s('defs', {}, s('clipPath', { id: 'board-clip' }, this.clip));
@@ -102,10 +107,13 @@ export class Stage2D {
     if (!store.doc) return;
     const l = this.lay(store.doc), w = this.svg.clientWidth, ht = this.svg.clientHeight;
     if (!w || !ht) return;
-    const left = w > 520 ? 72 : 56, pad = 46, bottom = 44;
-    this.z = Math.min((w - left - pad) / l.width, (ht - pad - bottom) / l.height);
+    const small = matchMedia('(max-width: 760px)').matches;
+    this.inset = this.topInset();
+    this.auto = true;
+    const left = small ? 14 : 82, pad = 40, top = Math.max(small ? 50 : 58, this.inset + 12), bottom = small ? 88 : 62;
+    this.z = Math.min((w - left - pad) / l.width, Math.max(40, ht - top - bottom) / l.height);
     this.px = left + (w - left - pad - l.width * this.z) / 2;
-    this.py = pad + (ht - pad - bottom - l.height * this.z) / 2;
+    this.py = top + (ht - top - bottom - l.height * this.z) / 2;
     this.fitted = true;
     this.view();
   }
@@ -114,6 +122,7 @@ export class Stage2D {
     this.px = p[0] - (p[0] - this.px) * k;
     this.py = p[1] - (p[1] - this.py) * k;
     this.z = z;
+    this.auto = false;
     this.view();
   }
   private view() {
@@ -134,7 +143,7 @@ export class Stage2D {
     if (!d) return;
     const l = this.lay(d);
     const size = `${l.width.toFixed(1)},${l.height.toFixed(1)}`;
-    if (size !== this.size || !this.fitted) { this.size = size; this.fit(); }
+    if (size !== this.size || !this.fitted || (this.auto && !this.drag && this.topInset() !== this.inset)) { this.size = size; this.fit(); }
     const bd = pathOf(l.board);
     this.boardPath.setAttribute('d', bd);
     this.boardPath.setAttribute('fill', d.settings.baseHex);
@@ -255,6 +264,7 @@ export class Stage2D {
       if (g.kind === 'pick' && Math.hypot(o[0] - s0[0], o[1] - s0[1]) * this.z < 6) return;
       g.kind = 'pan';
       this.px += p[0] - was[0]; this.py += p[1] - was[1];
+      this.auto = false;
       this.view();
       return;
     }
@@ -342,7 +352,7 @@ export class Stage2D {
         this.drag = null;
         const m = g.mat;
         for (const id of store.ui.selection) this.paths.get(id)?.removeAttribute('transform');
-        store.commit({ ...d, shapes: d.shapes.map((x) => (store.ui.selection.includes(x.id) ? { ...x, rings: x.rings.map((r) => applyMat(m, r)) } : x)) });
+        store.commit({ ...d, shapes: d.shapes.map((x) => (store.ui.selection.includes(x.id) ? shiftShape(x, m) : x)) });
         break;
       }
       case 'brush': case 'erase': case 'rect': case 'ellipse': {
@@ -381,7 +391,7 @@ export class Stage2D {
       const [part, rest] = store.ui.fillScope === 'part' ? splitPart(sh.rings, p[0], p[1]) : [sh.rings, []];
       const id = nextId(d.shapes);
       shapes = d.shapes.flatMap((q) => (q !== sh ? [q] : rest.length
-        ? [{ ...q, rings: rest }, { ...q, id, rings: part, color }] : [{ ...q, color }]));
+        ? [{ ...q, rings: rest, text: undefined }, { ...q, id, rings: part, color, text: undefined }] : [{ ...q, color }]));
     }
     store.commit({ ...d, shapes });
   }
@@ -390,13 +400,10 @@ export class Stage2D {
     const t = store.ui.text.trim();
     if (!t) { toast('先に、入れる文字を書いてください。'); return; }
     const k = store.ui.textSize / this.lay(store.doc!).scale;
-    const rings = await textShape(t, store.ui.font, store.ui.bold);
-    if (!rings.length) { toast('この文字は図形にできませんでした。別の文字を試してください。'); return; }
-    // 縦横の向きをそろえるため、evenoddで整える
-    const placed = rings.map((r) => r.map((v, i) => v * k * t.split('\n').length + p[i % 2]));
-    const [c] = await engine.normalize([{ id: 1, rings: placed, rule: 'evenodd', color: store.ui.color }], null);
+    const c = await makeText({ value: t, font: store.ui.font, bold: store.ui.bold, mat: [k, 0, 0, k, p[0], p[1]] }, store.ui.color);
+    if (!c) { toast('この文字は図形にできませんでした。別の文字を試してください。'); return; }
     const d = store.doc;
-    if (!d || !c) return;
+    if (!d) return;
     const id = nextId(d.shapes);
     store.commit({ ...d, shapes: [...d.shapes, { ...c, id }] });
     store.setUi({ tool: 'select', selection: [id] });

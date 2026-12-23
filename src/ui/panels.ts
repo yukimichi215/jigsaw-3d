@@ -1,8 +1,9 @@
 import { autoHeights, colorDist, type HeightOrder } from '../core/color.ts';
-import type { BoardShape, Check, Doc, ExportKind, Inspection, Settings } from '../core/types.ts';
+import type { BoardShape, Check, Doc, ExportKind, Inspection } from '../core/types.ts';
 import { ImportError, FONTS } from '../svg/import.ts';
 import { download, h, icon, s, toast } from './dom.ts';
-import { engine, Stale } from './engine.ts';
+import { recolor, retype, shiftShape } from './edit.ts';
+import { Cancelled, engine, Stale } from './engine.ts';
 import { LIMITS, openBlank, openSvg, projectText, wide } from './files.ts';
 import { nextId, store, type Step, type Tool } from './store.ts';
 
@@ -13,6 +14,7 @@ const S = () => store.doc!.settings;
 
 export const report = (e: unknown) => {
   if (e instanceof Stale) return;
+  if (e instanceof Cancelled) { toast('中止しました。'); return; }
   console.error(e);
   toast(e instanceof ImportError ? e.message : 'うまく処理できませんでした。1つ前に戻すか、設定を変えてもう一度試してください。', undefined, 9000);
 };
@@ -36,11 +38,12 @@ const slider = (syncs: Sync[], o: {
     if (o.set) o.set(c); else store.settings({ [o.key]: c });
   };
   range.addEventListener('input', () => apply(+range.value));
-  num.addEventListener('change', () => { apply(+num.value); sync(); });
+  const now = () => String(+get(S()[o.key] as number).toFixed(o.digits ?? 2));
+  // 空のまま、または数でないものを入れたときは、元の値に戻す
+  num.addEventListener('change', () => { if (num.value.trim() !== '') apply(+num.value); num.value = now(); });
   const sync = () => {
-    const v = +get(S()[o.key] as number).toFixed(o.digits ?? 2);
-    range.value = String(v);
-    if (document.activeElement !== num) num.value = String(v);
+    range.value = now();
+    if (document.activeElement !== num) num.value = now();
   };
   syncs.push(sync);
   return h('div', { class: 'field' },
@@ -67,7 +70,7 @@ const choice = <T extends string>(syncs: Sync[], label: string, get: () => T, se
 };
 const check = (syncs: Sync[], label: string, key: 'numbers' | 'tray' | 'trayGuide' | 'thicken' | 'lockRatio', help?: string) => {
   const c = h('input', { type: 'checkbox' });
-  c.addEventListener('change', () => store.settings({ [key]: c.checked }));
+  c.addEventListener('change', () => store.settings({ [key]: c.checked, ...(key === 'lockRatio' ? { ratio: S().width / S().height } : {}) }));
   syncs.push(() => { c.checked = S()[key]; });
   return h('div', { class: 'field' }, h('label', { class: 'check' }, c, label), help ? hint(help) : null);
 };
@@ -75,7 +78,7 @@ const pic = (d: string) => s('svg', { viewBox: '0 0 40 32', width: 40, height: 3
 
 const goto = (step: Step) => {
   const w = wide();
-  store.setUi({ step, view: step === 4 ? '3d' : step === 1 ? '2d' : w ? 'both' : store.ui.view === 'both' ? '2d' : store.ui.view });
+  store.setUi({ step, view: step === 4 ? '3d' : step !== 1 && w ? 'both' : '2d' });
 };
 export const go = goto;
 const next = (step: Step, label: string) => h('button', { type: 'button', class: 'primary next', onclick: () => goto(step) }, label);
@@ -92,8 +95,12 @@ const stepArt = (): Panel => {
   nextBox.append(next(2, '次へ：色と高さ'));
   const el = h('div', {},
     section('絵を選ぶ',
-      h('button', { type: 'button', class: 'drop', onclick: pickFile }, icon('file', 30), h('strong', {}, 'SVGファイルを選ぶ'), h('span', {}, 'ここにドロップしても開けます')),
-      hint('SVGは、線や面でできた絵の形式です。Illustrator、Inkscape、Canva、Figmaなどから書き出せます。絵はこのブラウザーの中だけで処理し、外へは送りません。')),
+      h('button', { type: 'button', class: 'drop', onclick: pickFile }, icon('file', 30), h('strong', {}, '絵のファイルを選ぶ'), h('span', {}, 'ここにドロップしても開けます')),
+      hint('SVG（線や面でできた絵）がいちばんきれいに仕上がります。Illustrator、Inkscape、Canva、Figmaなどから書き出せます。'),
+      hint('写真や画像（PNG、JPEG）は、6色までの絵に置き換えて開きます。色の境目がはっきりしたイラストやロゴ向きです。'),
+      hint('ファイルはこのブラウザーの中だけで処理し、外へは送りません。')),
+    section('続きから始める', h('button', { type: 'button', onclick: pickFile }, icon('folder'), '作業ファイルを開く'),
+      hint('保存しておいた「〜.jigsaw.json」を選びます。')),
     section('見本で試す', h('div', { class: 'samples' }, ...SAMPLES.map(([id, name]) => h('button', {
       type: 'button', onclick: async () => {
         try { await openSvg(await (await fetch(`samples/${id}.svg`)).text(), name); } catch (e) { report(e); }
@@ -133,8 +140,12 @@ const stepColor = (): Panel => {
         if (num.value !== '' && Number.isFinite(+num.value)) edit({ height: Math.min(20, Math.max(-5, +num.value)) }, '');
         num.value = String(cur()?.height ?? 0);
       });
-      const pickBtn = h('button', { type: 'button', class: 'swatch', onclick: () => store.setUi({ color: c.id, tool: ['select', 'erase'].includes(store.ui.tool) ? 'fill' : store.ui.tool }) });
-      const del = h('button', { type: 'button', class: 'plain icon-btn', title: 'この色をなくして、近い色にまとめる', 'aria-label': 'この色をなくして、近い色にまとめる', onclick: () => mergeInto(c.id) }, icon('trash', 18));
+      const pickBtn = h('button', { type: 'button', class: 'swatch', onclick: () => {
+        // 図形を選んでいるときは、その図形の色を変える
+        if (store.ui.tool === 'select' && store.ui.selection.length) { recolor(store.ui.selection, c.id); store.setUi({ color: c.id }); return; }
+        store.setUi({ color: c.id, tool: ['select', 'erase'].includes(store.ui.tool) ? 'fill' : store.ui.tool });
+      } });
+      const del = h('button', { type: 'button', class: 'plain icon-btn', title: 'この色をなくして、近い色にまとめる', 'aria-label': 'この色をなくして、近い色にまとめる', onclick: () => mergeInto(c.id) }, icon('merge', 18));
       const row = h('div', { class: 'color-row' }, pickBtn, range, h('span', { class: 'num' }, num, 'mm'),
         h('label', { class: 'edit', title: 'この色を別の色に変える' }, icon('pencil', 18), sw), del);
       rows.push(() => {
@@ -148,7 +159,7 @@ const stepColor = (): Panel => {
         row.classList.toggle('on', on);
         pickBtn.setAttribute('aria-pressed', String(on));
         pickBtn.style.background = q.hex;
-        pickBtn.title = 'この色で塗る';
+        pickBtn.title = store.ui.tool === 'select' && store.ui.selection.length ? '選んだ図形をこの色にする' : 'この色で塗る';
         pickBtn.setAttribute('aria-label', `色${x.colors.indexOf(q) + 1}（${q.hex}）で塗る`);
         del.disabled = x.colors.length < 2;
       });
@@ -166,7 +177,7 @@ const stepColor = (): Panel => {
   syncs.push(() => { baseHex.value = S().baseHex; baseChip.style.background = S().baseHex; });
   const profile = h('div', { class: 'profile', role: 'img', 'aria-label': '横から見た高さの比較' });
   syncs.push(() => drawProfile(profile, store.doc!));
-  const setAll = (o: HeightOrder) => { const d = store.doc!; store.commit({ ...d, colors: autoHeights(d.colors, o, d.settings.layer) }); };
+  const setAll = (o: HeightOrder) => { const d = store.doc!; store.commit({ ...d, colors: autoHeights(d, o, d.settings.layer) }); };
   const el = h('div', {}, notes,
     section('色ごとの高さ', profile, hint('丸を押すと、その色で塗れます。つまみで高さを変えます。'), list,
       h('div', { class: 'color-row base' }, baseChip, h('span', {}, '土台（塗っていないところ）'), h('label', { class: 'edit', title: '土台の色を変える' }, icon('pencil', 18), baseHex)),
@@ -174,6 +185,7 @@ const stepColor = (): Panel => {
         h('button', { type: 'button', onclick: addColor }, icon('plus', 18), '色を足す'),
         h('button', { type: 'button', onclick: mergeClosest }, icon('merge', 18), '似た色をまとめる'))),
     section('高さをまとめて決める', h('div', { class: 'btns' },
+      h('button', { type: 'button', onclick: () => setAll('front') }, '手前の絵ほど高く'),
       h('button', { type: 'button', onclick: () => setAll('dark') }, '濃い色ほど高く'),
       h('button', { type: 'button', onclick: () => setAll('light') }, '明るい色ほど高く'),
       h('button', { type: 'button', onclick: () => setAll('flat') }, '全部同じ')),
@@ -215,7 +227,9 @@ const remap = (map: Map<number, number>) => {
 const mergeInto = (id: number) => {
   const d = store.doc!, me = d.colors.find((c) => c.id === id)!;
   const to = d.colors.filter((c) => c.id !== id).sort((a, b) => colorDist(a.hex, me.hex) - colorDist(b.hex, me.hex))[0];
-  if (to) remap(new Map(d.colors.map((c) => [c.id, c.id === id ? to.id : c.id])));
+  if (!to) return;
+  remap(new Map(d.colors.map((c) => [c.id, c.id === id ? to.id : c.id])));
+  toast('近い色にまとめました。', { label: '元に戻す', run: () => store.undo() });
 };
 const mergeClosest = async () => {
   const d = store.doc!;
@@ -226,9 +240,34 @@ const mergeClosest = async () => {
 // ---------- 3. 形と分け方 ----------
 const resize = (key: 'width' | 'height', v: number) => {
   const st = S(), other = key === 'width' ? 'height' : 'width';
-  const p: Partial<Settings> = { [key]: v };
-  if (st.lockRatio) p[other] = +Math.min(500, Math.max(30, (st[other] * v) / st[key])).toFixed(1);
-  store.settings(p);
+  if (!st.lockRatio) { store.settings({ [key]: v }); return; }
+  // 毎回、覚えておいた比から求める。もう一方が範囲を出るときは、両方を範囲の内側で止める
+  const k = key === 'width' ? 1 / st.ratio : st.ratio, r1 = (n: number) => +n.toFixed(1);
+  const o = Math.min(500, Math.max(30, v * k));
+  store.settings({ [key]: r1(Math.min(500, Math.max(30, o / k))), [other]: r1(o) });
+};
+const snap = (v: number, layer: number) => +(Math.round(v / layer) * layer).toFixed(3);
+/** 土台と色の高さを、1層の厚みの倍数にそろえる */
+const snapped = (d: Doc, layer: number, from: Pick<Doc, 'colors' | 'settings'> = d): Doc => ({
+  ...d, colors: from.colors.map((c) => ({ ...c, height: snap(c.height, layer) })),
+  settings: { ...d.settings, layer, base: Math.max(Math.ceil(LIMITS.base[0] / layer - 1e-6) * layer, snap(from.settings.base, layer)) },
+});
+let origin: Doc | null = null, originTime = 0;
+/** 1層の厚みを変えたら、高さも合わせる。つまみを動かすあいだは最初の高さから計算し、ずれをためない */
+const setLayer = (layer: number) => {
+  const d = store.doc!, now = performance.now();
+  if (!origin || now - originTime > 1200) origin = d;
+  originTime = now;
+  store.commit(snapped(d, layer, origin), 'layer');
+};
+const applyFix = (f: NonNullable<Check['fixes']>[number]) => {
+  const d = store.doc!, s = d.settings;
+  if (f.kind === 'snap') store.commit(snapped(d, s.layer));
+  if (f.kind === 'no-tray') store.settings({ tray: false });
+  if (f.kind === 'shrink') {
+    const k = f.scale ?? 1, cut = (v: number) => Math.max(30, Math.floor(v * k * 10) / 10);
+    store.settings({ width: cut(s.width), height: cut(s.height) });
+  }
 };
 const stepCut = (): Panel => {
   const syncs: Sync[] = [];
@@ -242,6 +281,8 @@ const stepCut = (): Panel => {
   const guide = check(syncs, 'トレイの底にピースの線を彫る', 'trayGuide', '小さな子ども向けの型はめのように、置く場所がわかります。');
   const wall = slider(syncs, { label: 'トレイのふちの幅', key: 'trayWall', step: 0.5 });
   syncs.push(() => { guide.hidden = wall.hidden = !S().tray; });
+  const wave = hint('「なみ」は引っかかりがなく、横に引くと外れます。トレイに入れて使う形です。');
+  syncs.push(() => { wave.hidden = S().tab !== 'wave'; });
   const el = h('div', {},
     section('分け方',
       choice(syncs, '分け方', () => S().layout, (v) => store.settings({ layout: v }), [
@@ -250,7 +291,7 @@ const stepCut = (): Panel => {
       choice(syncs, 'つなぎ目の形', () => S().tab, (v) => store.settings({ tab: v }), [
         { v: 'classic', t: 'まる', pic: pic('M2 22h12c3 0 0-3-1-6a7 7 0 1114 0c-1 3-4 6-1 6h12') },
         { v: 'angular', t: 'かくかく', pic: pic('M2 24h13L11 9h18l-4 15h13') },
-        { v: 'wave', t: 'なみ', pic: pic('M2 16c6 0 7-9 12-9s7 18 12 18 6-9 12-9') }]),
+        { v: 'wave', t: 'なみ', pic: pic('M2 16c6 0 7-9 12-9s7 18 12 18 6-9 12-9') }]), wave,
       slider(syncs, { label: 'ピースの数', key: 'count', step: 1, max: 150, unit: '個' }), count,
       h('button', { type: 'button', class: 'dice', onclick: () => store.commit({ ...store.doc!, settings: { ...S(), seed: 1 + Math.floor(Math.random() * 999999) } }) }, icon('dice'), 'ちがう分け方にする'),
       slider(syncs, { label: '不ぞろいさ', key: 'jitter', step: 5, unit: '%', get: (v) => v * 100, put: (v) => v / 100, digits: 0 }),
@@ -272,7 +313,7 @@ const stepCut = (): Panel => {
       check(syncs, 'はめて飾れるトレイも作る', 'tray'), guide, wall,
       check(syncs, 'ピースの裏に番号を彫る', 'numbers', '組み立てに困ったときの手がかりになります。')),
     h('details', {}, h('summary', {}, '細かい印刷設定'),
-      slider(syncs, { label: '1層の厚み', key: 'layer', step: 0.04, help: 'スライサー（印刷用の変換ソフト）の「積層ピッチ」と同じ値にします。' }),
+      slider(syncs, { label: '1層の厚み', key: 'layer', step: 0.04, set: setLayer, help: 'スライサー（印刷用の変換ソフト）の「積層ピッチ」と同じ値にします。変えると、土台と色の高さもこの倍数にそろえます。' }),
       slider(syncs, { label: 'ノズルの太さ', key: 'nozzle', step: 0.1 }),
       slider(syncs, { label: '底のふちを引っ込める量', key: 'foot', step: 0.05, help: '1層目がつぶれて広がり、ピースがはまらなくなるのを防ぎます。' }),
       check(syncs, '細い線を印刷できる太さに太らせる', 'thicken')),
@@ -307,6 +348,12 @@ const stepSave = (v: SaveView): Panel => {
   };
   const run = async () => {
     const d = store.doc!;
+    if (store.halted === d) {
+      last = null;
+      result.removeAttribute('aria-busy');
+      result.replaceChildren(h('p', { class: 'wait' }, '計算を中止したので、まだ調べていません。'), h('button', { type: 'button', onclick: () => { store.halted = null; store.emit(); } }, 'もう一度計算'));
+      return;
+    }
     if (d === last) return;
     last = d;
     result.setAttribute('aria-busy', 'true');
@@ -315,34 +362,39 @@ const stepSave = (v: SaveView): Panel => {
       info = await engine.inspect(d);
       if (store.doc !== d) return;
       render(info, d);
+      store.emit();
       result.removeAttribute('aria-busy');
     } catch (e) {
-      if (e instanceof Stale) return;
+      if (e instanceof Stale || e instanceof Cancelled) return;
+      result.removeAttribute('aria-busy');
       result.replaceChildren(h('p', {}, 'データを調べられませんでした。前の手順に戻り、ピースの数や大きさを変えてください。'));
       report(e);
     }
   };
   const row = (c: Check) => h('div', { class: `check-row ${c.level}` }, icon(c.level),
     h('div', {}, h('strong', {}, c.title), h('p', {}, c.detail),
-      c.pieces?.length ? h('button', { type: 'button', class: 'plain', onclick: () => v.mark(c.pieces!) }, '場所を見る') : null));
+      c.pieces?.length ? h('button', { type: 'button', class: 'plain', onclick: () => v.mark(c.pieces!) }, '場所を見る') : null,
+      c.fixes?.length ? h('div', { class: 'btns' }, ...c.fixes.map((f) => h('button', { type: 'button', onclick: () => applyFix(f) }, f.label))) : null));
   const render = (i: Inspection, d: Doc) => {
     const bad = i.checks.filter((c) => c.level !== 'ok'), ok = i.checks.filter((c) => c.level === 'ok');
     const worst = bad.some((c) => c.level === 'bad') ? 'bad' : bad.length ? 'warn' : 'ok';
     result.replaceChildren(
       h('p', { class: `verdict ${worst}` }, { ok: 'このまま印刷できます', warn: '印刷できますが、気になる点があります', bad: '直したほうがよい点があります' }[worst]),
       ...bad.map(row), h('details', {}, h('summary', {}, `問題のなかった項目（${ok.length}）`), ...ok.map(row)));
-    const g = (mm3: number) => Math.round((mm3 / 1000) * 1.24);
+    const total = i.grams + i.trayGrams, hours = (n: number) => (n < 1 ? `${Math.max(1, Math.round(n * 6)) * 10}分` : `${Math.round(n)}時間`);
+    // 実際の速さは機種と設定で大きく変わるので、速い機種と標準的な機種の幅で示す
+    const lo = hours(total / 22), hi = hours(total / 10);
     const f = (a: string, b: string) => [h('dt', {}, a), h('dd', {}, b)];
     facts.replaceChildren(...f('ピース', `${i.pieceCount}個`), ...f('大きさ', `${i.size[0].toFixed(0)}×${i.size[1].toFixed(0)}×${i.size[2].toFixed(1)}mm`),
-      ...f('材料の目安', `約${g(i.volume)}g${i.trayVolume ? `＋トレイ約${g(i.trayVolume)}g` : ''}`), ...f('印刷台', `${i.plates}枚分${i.trayVolume ? '＋トレイ' : ''}`));
+      ...f('材料の目安', `約${Math.round(i.grams)}g${i.trayVolume ? `＋トレイ約${Math.round(i.trayGrams)}g` : ''}（中身15%のとき）`),
+      ...f('時間の目安', `${lo === hi ? `約${lo}` : `約${lo}〜${hi}`}（機種で大きく変わります）`), ...f('印刷台', `${i.plates}枚分${i.trayVolume ? '＋トレイ' : ''}`));
     swap.replaceChildren(section('1色のプリンターで色分けする', i.swaps
       ? h('div', {}, hint('スライサーで次の層に「フィラメント交換（一時停止）」を入れると、この見た目のまま印刷できます。'),
-        h('ol', { class: 'swaps' }, h('li', {}, chip(i.swaps.length ? firstHex(d) : d.settings.baseHex), '最初にセットする色'),
-          ...i.swaps.map((q) => h('li', {}, chip(q.hex), h('strong', {}, `${q.layer}層目`), `高さ${q.z.toFixed(1)}mmを過ぎたら交換`))),
+        h('ol', { class: 'swaps' }, h('li', {}, chip(i.swaps.start), '最初にセットする色'),
+          ...i.swaps.steps.map((q) => h('li', {}, chip(q.hex), h('strong', {}, `${q.layer}層目`), `高さ${q.z.toFixed(1)}mmを過ぎたら交換`))),
         hint(`1層の厚みを、1層目も含めて${d.settings.layer}mmにした場合の層の番号です。スライサーで高さも確かめてください。`))
       : hint('同じ高さに2色以上あるか、彫り込みがあるため、フィラメント交換だけでは色分けできません。色ごとに高さを変えると使えます。多色のプリンターなら、3MFか色別STLでこのまま印刷できます。')));
   };
-  const firstHex = (d: Doc) => d.settings.baseHex;
   const chip = (hex: string) => { const e = h('i', { class: 'chip' }); e.style.background = hex; return e; };
   syncs.push(() => { void run(); });
 
@@ -365,13 +417,21 @@ const stepSave = (v: SaveView): Panel => {
   const trayBtn = save('stl-tray', 'トレイだけ', 'STL');
   syncs.push(() => { trayBtn.hidden = !S().tray; });
 
+  const zipNote = hint('');
+  syncs.push(() => {
+    const n = info?.plates ?? 1, tray = S().tray;
+    zipNote.textContent = n > 1 || tray
+      ? `ZIPという1つにまとめたファイルで届きます。開くと、${n > 1 ? `ピースのSTLが印刷台ごとに${n}つ` : 'ピースのSTL'}${tray ? '、トレイのSTLが1つ' : ''}入っています。`
+      : 'STLファイルが1つ届きます。';
+  });
   const el = h('div', {},
     section('プリンター', h('div', { class: 'field' }, h('label', { for: 'bed' }, '機種（印刷台の大きさ）'), bed), size,
       choice(syncs, '立体の見せ方', v.getMode, (m) => { v.mode(m); store.emit(); }, [{ v: 'puzzle', t: '組み立てた形' }, { v: 'plates', t: '印刷台に並べた形' }])),
     section('印刷前の確認', result, facts),
     section('保存する', h('div', { class: 'field' }, h('label', { for: 'name' }, 'ファイルの名前'), name),
-      save('stl-plates', '印刷用のSTL', '印刷台に並べた形。どのプリンターでも使えます', true),
-      save('3mf', '色つきの3MF', '多色プリンター向け。ピースごとに色の部品が分かれています'),
+      save('stl-plates', '印刷用のSTL', '印刷台に並べた形。どのプリンターでも使えます', true), zipNote,
+      save('3mf-prusa', '色つきの3MF（PrusaSlicer用）', '多色プリンター向け。ピースごとに色の割り当てが入っています'),
+      save('3mf-bambu', '色つきの3MF（Bambu Studio・OrcaSlicer用）', '多色プリンター向け。うまく開けないときは「色別のSTL」を使ってください'),
       save('stl-fit', 'はめ合いテスト', 'すき間のちがう小さな組。先に印刷すると失敗を防げます'),
       h('details', {}, h('summary', {}, 'ほかの保存方法'),
         save('stl-colors', '色別のSTL', '色ごとに分けたSTL。読み込むと同じ位置に重なります'),
@@ -435,11 +495,31 @@ export const toolOptions = (): Panel => {
       const b = h('input', { type: 'checkbox' });
       b.checked = store.ui.bold;
       b.addEventListener('change', () => { store.ui.bold = b.checked; });
-      kids.push(chip(), tx, f, h('label', {}, b, '太字'), range('高さ', 'textSize', 4, 80), '置きたいところを押す');
+      kids.push(chip(), tx, f, h('label', {}, b, '太字'), range('大きさ', 'textSize', 4, 80), '置きたいところを押す');
     }
     if (t === 'select') {
       if (!store.ui.selection.length) kids.push('動かしたい図形を押す');
       else {
+        const one = selectedText();
+        if (one) {
+          const tx = h('input', { type: 'text', maxlength: 40, 'aria-label': '文字を打ち直す', value: one.value });
+          const f = h('select', { 'aria-label': '書体' }, ...FONTS.map((q) => h('option', { value: q.id }, q.name)));
+          f.value = one.font;
+          const b = h('input', { type: 'checkbox' });
+          b.checked = one.bold;
+          const id = store.ui.selection[0], put = () => { retype(id, { value: tx.value, font: f.value, bold: b.checked }).catch(report); };
+          tx.addEventListener('input', put);
+          f.addEventListener('change', put);
+          b.addEventListener('change', put);
+          syncs.push(() => {
+            const t = selectedText();
+            if (!t) return;
+            if (document.activeElement !== tx) tx.value = t.value;
+            f.value = t.font;
+            b.checked = t.bold;
+          });
+          kids.push(tx, f, h('label', {}, b, '太字'));
+        }
         const act = (n: string, label: string, run: () => void) => h('button', { type: 'button', title: label, onclick: run }, icon(n, 18), label);
         kids.push(act('up', '手前へ', () => order(1)), act('down', '奥へ', () => order(-1)), act('copy', '複製', duplicate), act('trash', '削除', removeSelected));
       }
@@ -449,12 +529,14 @@ export const toolOptions = (): Panel => {
   return {
     el, sync: () => {
       el.hidden = store.ui.step !== 2 || store.ui.view === '3d';
-      const k = store.ui.tool + (store.ui.tool === 'select' ? !!store.ui.selection.length : '');
+      const k = store.ui.tool + (store.ui.tool === 'select' ? (selectedText() ? store.ui.selection[0] : !!store.ui.selection.length) : '');
       if (k !== sig) { sig = k; build(); }
       syncs.forEach((f) => f());
     },
   };
 };
+
+const selectedText = () => (store.ui.selection.length === 1 ? store.doc?.shapes.find((q) => q.id === store.ui.selection[0])?.text : undefined);
 
 const order = (dir: 1 | -1) => {
   const d = store.doc!, sel = new Set(store.ui.selection);
@@ -464,7 +546,7 @@ const order = (dir: 1 | -1) => {
 export const duplicate = () => {
   const d = store.doc!, sel = new Set(store.ui.selection);
   let id = nextId(d.shapes);
-  const add = d.shapes.filter((q) => sel.has(q.id)).map((q) => ({ ...q, id: id++, rings: q.rings.map((r) => r.map((v) => v + 25)) }));
+  const add = d.shapes.filter((q) => sel.has(q.id)).map((q) => ({ ...shiftShape(q, [1, 0, 0, 1, 25, 25]), id: id++ }));
   if (!add.length) return;
   store.commit({ ...d, shapes: [...d.shapes, ...add] });
   store.setUi({ selection: add.map((q) => q.id) });

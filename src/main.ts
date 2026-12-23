@@ -1,5 +1,6 @@
 import type { BuildResult, Doc } from './core/types.ts';
 import { h, icon, toast } from './ui/dom.ts';
+import { shiftShape } from './ui/edit.ts';
 import { engine } from './ui/engine.ts';
 import { autosave, openFile, rememberPrinter, restore, wide } from './ui/files.ts';
 import { duplicate, go, panels, pickFile, removeSelected, report, saveProject, toolbar, toolKeys, toolOptions } from './ui/panels.ts';
@@ -19,20 +20,54 @@ $('steps').append(...stepBtns);
 const menuBtn = (name: string, label: string, run: () => void) => h('button', { type: 'button', title: label, 'aria-label': label, onclick: run }, icon(name));
 const undo = menuBtn('undo', '元に戻す（Ctrl+Z）', () => store.undo());
 const redo = menuBtn('redo', 'やり直す（Ctrl+Y）', () => store.redo());
+const load = menuBtn('folder', '絵や作業ファイルを開く（Ctrl+O）', pickFile);
 const save = menuBtn('save', '作業ファイルを保存', saveProject);
-$('menu').append(undo, redo, save);
+$('menu').append(undo, redo, load, save);
 
 const VIEWS: [View, string][] = [['2d', '平面'], ['both', '両方'], ['3d', '立体']];
 const viewBtns = VIEWS.map(([v, t]) => h('button', { type: 'button', onclick: () => store.setUi({ view: v }) }, t));
 const views = h('div', { class: 'views', role: 'group', 'aria-label': '表示の切り替え' }, ...viewBtns);
-const busy = h('div', { class: 'busy-mark', hidden: true }, '計算しています');
+const busyText = h('span', { role: 'status' }), bar = h('i');
+const busyBtn = h('button', { type: 'button' });
+const busy = h('div', { class: 'busy-mark', hidden: true }, h('div', {}, busyText, busyBtn), bar);
 const stage = $('stage');
 stage.append(flat.el, solid.el, tools.el, options.el, views, busy);
-let busyTimer = 0;
-engine.onBusy = (b) => {
-  clearTimeout(busyTimer);
-  if (b) busyTimer = window.setTimeout(() => { busy.hidden = false; }, 350); else busy.hidden = true;
+flat.topInset = () => (options.el.hidden || solid.visible && !wide() ? 0 : options.el.offsetTop + options.el.offsetHeight);
+const JOBS: Record<string, string> = {
+  normalize: '絵を読み取っています', reduce: '似た色をまとめています', layout: 'ピースに分けています', build: '立体を作っています',
+  inspect: 'データを検査しています', export: '保存するファイルを作っています', plates: '印刷台に並べています',
 };
+let busyTimer = 0, working = false;
+/** 進み具合と中止ボタン。中止したあとは、やり直しのボタンに変わる */
+const showBusy = (label: string, ratio: number | null) => {
+  busyText.textContent = ratio === null ? label : `${label} ${Math.round(ratio * 100)}%`;
+  bar.style.width = `${(ratio ?? 0) * 100}%`;
+};
+const syncBusy = () => {
+  const halted = !!store.doc && store.halted === store.doc;
+  busyBtn.textContent = working ? '中止' : 'もう一度計算';
+  if (working) return;
+  clearTimeout(busyTimer);
+  busyTimer = 0;
+  busy.hidden = !halted;
+  if (halted) showBusy('計算を中止しました', null);
+};
+engine.onBusy = (op) => {
+  working = !!op;
+  if (op) {
+    showBusy(JOBS[op] ?? '計算しています', null);
+    if (busy.hidden && !busyTimer) busyTimer = window.setTimeout(() => { busy.hidden = false; }, 350);
+  }
+  syncBusy();
+};
+engine.onProgress = showBusy;
+busyBtn.addEventListener('click', () => {
+  if (working) {
+    const ops = engine.cancel();
+    if (ops.some((o) => ['layout', 'build', 'inspect', 'plates'].includes(o))) store.halted = store.doc;
+  } else { store.halted = laidOut = building = null; }
+  store.emit();
+});
 
 const saveView = {
   mark: (list: number[]) => { flat.highlight = list; mode = 'puzzle'; store.setUi({ view: wide() ? store.ui.view : '3d' }); solid.setMode('puzzle', null); solid.markPieces(list); },
@@ -48,7 +83,7 @@ let layoutTimer = 0, buildTimer = 0, saveTimer = 0, savedDoc: Doc | null = null;
 /** 形に関わる部分が同じなら、立体を作り直さない（色だけ・名前だけの変更など） */
 const sameSolid = (a: Doc, b: Doc) => a === b || (a.shapes === b.shapes && shapeKey(a) === shapeKey(b));
 const shapeKey = (d: Doc) => {
-  const { baseHex: _, bedW: _w, bedD: _d, lockRatio: _l, ...s } = d.settings;
+  const { baseHex: _, bedW: _w, bedD: _d, lockRatio: _l, ratio: _r, ...s } = d.settings;
   return JSON.stringify([d.colors.map((c) => [c.id, c.height]), s, d.artW, d.artH]);
 };
 let platesFor: Doc | null = null;
@@ -58,15 +93,18 @@ const compute = () => {
   const d = store.doc;
   if (!d) return;
   if (session !== store.session) { session = store.session; built = building = laidOut = null; solid.clear(); }
+  if (store.halted === d) return;
+  store.halted = null;
   if (d !== laidOut) {
     const same = laidOut && sameSolid(laidOut, d) && store.layout;
     laidOut = d;
     if (!same) {
       clearTimeout(layoutTimer);
       layoutTimer = window.setTimeout(async () => {
+        const at = store.session;
         try {
           const l = await engine.layout(d);
-          if (store.doc !== d && !(store.doc && sameSolid(store.doc, d))) return;
+          if (store.session !== at || store.doc !== d && !(store.doc && sameSolid(store.doc, d))) return;
           store.layout = l;
           flat.highlight = [];
           store.emit();
@@ -135,6 +173,8 @@ const render = () => {
   options.sync();
   flat.update();
   if (doc) { compute(); solid.draw(); }
+  solid.stale = !!doc && !!built && !sameSolid(built.doc, doc);
+  syncBusy();
   if (doc !== savedDoc) {
     savedDoc = doc;
     clearTimeout(saveTimer);
@@ -181,7 +221,7 @@ addEventListener('keydown', (e) => {
     e.preventDefault();
     const s = e.shiftKey ? 25 : 3, dx = k === 'arrowleft' ? -s : k === 'arrowright' ? s : 0, dy = k === 'arrowup' ? -s : k === 'arrowdown' ? s : 0;
     const d = store.doc, sel = new Set(store.ui.selection);
-    store.commit({ ...d, shapes: d.shapes.map((q) => (sel.has(q.id) ? { ...q, rings: q.rings.map((r) => r.map((v, i) => v + (i % 2 ? dy : dx))) } : q)) }, 'nudge');
+    store.commit({ ...d, shapes: d.shapes.map((q) => (sel.has(q.id) ? shiftShape(q, [1, 0, 0, 1, dx, dy]) : q)) }, 'nudge');
   }
 });
 
