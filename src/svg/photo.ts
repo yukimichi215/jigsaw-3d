@@ -2,6 +2,7 @@ import { lab as toLab, toHex, type RGB } from '../core/color.ts';
 import { area, thin } from '../core/geom.ts';
 import type { Ring } from '../core/types.ts';
 import { differs, faded, hairlines, settle } from './settle.ts';
+import { apart, redraw, strokes } from './lines.ts';
 import { traceAlpha } from './trace.ts';
 import { ImportError, type Imported, type RawShape } from './import.ts';
 
@@ -34,6 +35,14 @@ const read = (bmp: ImageBitmap, blur: number): Pixels => {
   }
   return { w, h, rgb, lab, solid };
 };
+
+/** 画像を、元の大きさのまま読む */
+const exactly = (bmp: ImageBitmap) => {
+  const { width: w, height: h } = bmp, c = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d', { willReadFrequently: true })!;
+  c.drawImage(bmp, 0, 0);
+  return { w, h, rgb: c.getImageData(0, 0, w, h).data };
+};
+const toRgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as RGB;
 
 /** 濃さ（0〜1）の境目0.5をなぞり、見た目に影響しない範囲で点を間引く。小さなごみも除く */
 const outline = (alpha: Float32Array, w: number, h: number): Ring[] => {
@@ -574,6 +583,9 @@ const missed = (rgb: Uint8ClampedArray, made: Uint8ClampedArray, w: number, h: n
 /** 線とみなす色の差（0〜441）。JPEGの乱れより大きく、目で見てわかる差 */
 const FAINT_LINE = 45;
 
+/** とても細い線があると知らせる、長さの合計（できあがりのmm） */
+const HAIR = 8;
+
 /** 写真や画像を、数色の図形に置き換える */
 export const importPhoto = async (file: Blob): Promise<Imported> => {
   const bmp = await createImageBitmap(file).catch(() => {
@@ -589,10 +601,14 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     for (const s of p.solid) some += s;
     if (some < n * 0.002) throw new ImportError('絵が入っていない画像です。別の画像を選んでください。');
     const flat = flatPixels(p), frame: Imported['frame'] = [0, 0, w, h];
-    const line = lineArt(p, flat, w / bmp.width);
+    // 細い線の本当の色は、広げる前の画素で調べる
+    const q = Math.min(1, w / bmp.width), raw = q < 1 ? p : exactly(bmp), { fine, hair } = strokes(raw.rgb, raw.w, raw.h), back = w / raw.w;
+    let line = lineArt(p, flat, w / bmp.width);
+    // 紙とも線ともちがう色の線があれば、2色にはまとめられない
+    if (line && line !== 'spots' && line.clean && fine.some((f) => f.sure && (line as { shapes: RawShape[] }).shapes.every((s) => apart(f.hex, toRgb(s.hex)) > 60))) line = 'spots';
     if (line && line !== 'spots') {
-      const gone = missed(p.rgb, paint(line.shapes, w, h), w, h);
-      return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。', ...(line.odd ? ['線のほかの色は、読み取っていません。必要なら、次の画面で塗ってください。'] : gone ? ['消えた線や、途切れた線があります。絵で確かめてください。'] : []), ...small], ...(line.odd ? { doubt: 'differs' } : !line.clean ? { doubt: 'rough' } : gone ? { doubt: 'thin' } : small.length ? { doubt: 'small' } : {}) };
+      const gone = hair > HAIR || missed(p.rgb, paint(line.shapes, w, h), w, h);
+      return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。', ...(line.odd ? ['線のほかの色は、読み取っていません。必要なら、次の画面で塗ってください。'] : gone ? ['とても細い線があります。途切れや消えた線がないか、絵で確かめてください。'] : []), ...small], ...(line.odd ? { doubt: 'differs' } : !line.clean ? { doubt: 'rough' } : gone ? { doubt: 'thin' } : small.length ? { doubt: 'small' } : {}) };
     }
     for (const f of flat) even += f;
     const photo = even < some * 0.7;
@@ -644,6 +660,10 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       });
       for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = like[label[i]];
     }
+    if (!toned && exact) {
+      redraw(fine, label, exact, p.rgb, w, h, back, raw.w, /jpe?g/.test(file.type));
+      mean = exact.map((c) => toLab(toHex(c)));
+    }
     const sum = mean.map(() => [0, 0, 0, 0]);
     for (let i = 0; i < n; i++) if (label[i] >= 0 && (photo || flat[i])) { const s = sum[label[i]]; for (let j = 0; j < 3; j++) s[j] += p.rgb[4 * i + j]; s[3]++; }
     // 色は、まとめ先の色そのものを使う。混ぜると、どちらでもない色になる
@@ -688,7 +708,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       const rings = outline(alpha, w, h);
       if (rings.length) shapes.push({ rings, rule: 'evenodd', hex: toHex(rgb(j)) });
     });
-    const thin = slim || (!toned && !odd && missed(p.rgb, paint(shapes, w, h), w, h));
+    const thin = slim || (!toned && !odd && (hair > HAIR || missed(p.rgb, paint(shapes, w, h), w, h)));
     const notes = [toned ? `${photo ? '写真として' : '濃さがなめらかに変わる画像なので'}、{色数}色の絵に置き換えました。目や口、文字などの細かい部分は消えることがあります。絵を見て、足りないところは「絵を描く、塗る」で描き足してください。`
       : `画像を{色数}色の絵に置き換えました。${to.some((t, j) => t !== j) ? '色が多いので、似た色はまとめています。' : ''}${odd ? '元の絵と違って見えるところがあります。線の途切れ、余計な色、消えた線がないか、絵で確かめてください。' : slope?.shade ? '色がなめらかに変わる所は、段に分かれています。気になるところがないか、絵で確かめてください。' : thin ? 'とても細い線（15cmのパズルで約0.4mmより細い線）があります。途切れや色の変化がないか、絵で確かめてください。' : lost > 0.004 ? '印刷に出ない小さな点は省きました。消えたところがないか、絵で確かめてください。' : '仕上がりを絵で確かめてください。'}`];
     const doubt = toned ? 'rough' : odd ? 'differs' : slope?.shade ? 'rough' : small.length ? 'small' : thin ? 'thin' : to.some((t, j) => t !== j) ? 'rough' : null;
