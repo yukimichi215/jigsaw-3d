@@ -391,13 +391,27 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     if (toned && !photo) calm(label, flat, read(bmp, 5).lab, mean, w, h);
     const lost = despeckle(label, w, h, photo ? 150 : toned ? 60 : Math.round(Math.min(60, 8 * k * k)), photo || toned ? undefined : mean);
     if (photo) despeckle(label, w, h, 150);
-    // ほんの少ししか残っていない色が、別の色とほとんど見分けられないなら、にじみが残ったものとみてまとめる
+    // ほんの少ししか残っていない色が、別の色とほとんど見分けられないなら、にじみが残ったものとみてまとめる。
+    // 水色の上の白い線のように、両どなりの間の色でない淡い線は、差が小さくても目に見えるので残す
     if (!photo && !toned) {
-      const left = mean.map(() => 0);
+      const left = mean.map(() => 0), side = mean.map(() => mean.map(() => 0));
       for (const l of label) if (l >= 0) left[l]++;
+      for (let i = w; i < n; i++) for (const j of [i - 1, i - w]) {
+        const p = label[i], q = label[j];
+        if (p !== q && p >= 0 && q >= 0) { side[p][q]++; side[q][p]++; }
+      }
       const like = mean.map((m, c) => {
         let to = c, best = 0.08;
-        if (left[c] < n * 0.002) mean.forEach((q, j) => { const d = Math.hypot(...q.map((v, t) => v - m[t])); if (left[j] > left[c] * 5 && d < best) { best = d; to = j; } });
+        const rim = side[c].reduce((s, v) => s + v, 0);
+        if (left[c] < n * 0.006) mean.forEach((q, j) => {
+          const d = Math.hypot(...q.map((v, t) => v - m[t])), between = side[c][j] > rim * 0.15 && mean.some((o, k) => {
+            // もう片方のとなりの色へ寄った色かどうか
+            if (k === j || k === c || side[c][k] < rim * 0.1 || m[0] > Math.max(o[0], q[0]) || m[0] < Math.min(o[0], q[0])) return false;
+            const u = o.map((v, t) => v - q[t]), v = m.map((x, t) => x - q[t]);
+            return u.reduce((s, x, t) => s + x * v[t], 0) > 0.6 * Math.hypot(...u) * d;
+          });
+          if (left[j] > left[c] * 5 && d < best && (between || (left[c] < n * 0.002 && (d < 0.035 || m[0] + q[0] < 0.9)))) { best = d; to = j; }
+        });
         return to;
       });
       for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = like[label[i]];
