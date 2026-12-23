@@ -9,14 +9,25 @@ import { lab as labOf, toHex, type RGB } from '../core/color.ts';
 
 /** 色分けの境目1画素分の重さ。大きいほど、ギザギザや点が消えやすい */
 const EDGE = 0.0016;
+/** 最後に境目をなめらかにするときの、重さの倍率 */
+const SMOOTH = 4;
 /** 小さな部分を残すかどうかの境。元の画像の1画素分の広さを1として、合い方がこれだけ良くなるなら本物とみなす */
 const KEEP = 0.03, KEEP_AREA = 0.005;
+/** 線の途中の色のちがいを、本物とみなす境 */
+const KEEP_LINE = 0.015;
+
+/** 2色の境目にはさまれた筋を、にじみとみなす太さ。元の画像の画素の数 */
+const BAND = 2.2;
 
 /** 抜けた線を探すときの感度。小さいほど、淡い線まで拾う */
 const SOW = 0.0006;
 
-/** できあがりを元の画像と比べるとき、この差より大きければ「違って見える」とみなす */
-const APART = 0.07;
+/** できあがりを元の画像と比べるとき、この差より大きければ「違って見える」とみなす。CLEAR は、はっきりした差 */
+const APART = 0.07, CLEAR = 0.1;
+/** 違って見える所を知らせる広さ（画素の数）。PATCH はひと続きの広さで、線なら2cmほど。SCATTER は散らばった所の合計 */
+const PATCH = 550, SCATTER = 960;
+/** にじみらしい色を知らせる広さ */
+const FAINT = 150;
 
 /** 線のわきに出る明るい縁の強さ。となりの色との差に対する割合 */
 const HALO = 0.15;
@@ -77,6 +88,8 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
   }
   const inside = (i: number) => { const x = i % w; return x > 0 && x < w - 1 && i >= w && i < n - w; };
   const N8 = [-1, 1, -w, w, -w - 1, -w + 1, w - 1, w + 1], S = 1.11 * EDGE * k * 0.354, L8 = [S, S, S, S, S * 0.707, S * 0.707, S * 0.707, S * 0.707];
+  /** 境目の重さの倍率 */
+  let stiff = 1;
   const border = (i: number) => { const l = label[i]; return l >= 0 && inside(i) && (label[i - 1] !== l || label[i + 1] !== l || label[i - w] !== l || label[i + w] !== l); };
 
   // ---- 縮小や保存でくっきりさせた画像では、濃い線のすぐ外側が、まわりより少し明るく（または濃く）なる。
@@ -165,7 +178,7 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
     let e = 0;
     for (let c = 0; c < 3; c++) { const d = q[c] - p[c]; e += d * d * self[c] - 2 * d * miss[c][i]; }
     const a = label[i];
-    for (let t = 0; t < 8; t++) { const l = label[i + N8[t]]; e += L8[t] * ((l !== b ? 1 : 0) - (l !== a ? 1 : 0)); }
+    for (let t = 0; t < 8; t++) { const l = label[i + N8[t]]; e += stiff * L8[t] * ((l !== b ? 1 : 0) - (l !== a ? 1 : 0)); }
     return e;
   };
   const put = (i: number, b: number) => {
@@ -216,46 +229,7 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
     return sum;
   };
   const rims = () => { const l: number[] = []; for (let i = 0; i < n; i++) if (border(i)) l.push(i); return l; };
-  // ---- 線がまるごと抜けている所を探し、いちばん合う色を置く。合う色がなければ、色の一覧に足す
-  const dot: [number, number][] = [], rho = Math.max(0.5, 0.45 * k);
-  for (let v = -Math.floor(rho); v <= rho; v++) for (let u = -Math.floor(rho); u <= rho; u++) if (u * u + v * v <= rho * rho) dot.push([u, v]);
-  const at = (s: Float32Array, d: number) => (d < s.length ? s[d] : 0);
-  const heavy = spread.map((s) => dot.reduce((a, [u, v]) => a + dot.reduce((b, [x, y]) => b + at(s, Math.abs(u - x)) * at(s, Math.abs(v - y)), 0), 0));
-  const ring = 2 * Math.PI * rho * EDGE * k;
-  const strong = (i: number) => miss[0][i] ** 2 + miss[1][i] ** 2 + miss[2][i] ** 2;
-  const edge = Math.ceil(rho) + 1;
-  const sow = (add: boolean): RGB | null => {
-    const lack: [number, number][] = [];
-    for (let y = edge; y < h - edge; y++) for (let x = edge; x < w - edge; x++) {
-      const i = y * w + x, a = label[i];
-      if (a < 0 || strong(i) < 6e-4) continue;
-      const m = miss.map((q) => dot.reduce((t, [u, v]) => t + q[i + v * w + u], 0));
-      let to = -1, low = -SOW * K2 - ring;
-      pal.forEach((q, b) => {
-        if (b === a) return;
-        let e = 0;
-        for (let c = 0; c < 3; c++) { const d = q[c] - pal[a][c]; e += d * d * heavy[c] - 2 * d * m[c]; }
-        if (e < low) { low = e; to = b; }
-      });
-      const most = m.reduce((t, v, c) => t + (v * v) / heavy[c], 0);
-      if (add) { if (most > SOW * K2 && (to < 0 || -low < most * 0.6)) lack.push([strong(i), i]); } else if (to >= 0) for (const [u, v] of dot) { const j = i + v * w + u; if (label[j] === a) put(j, to); }
-    }
-    if (!add || lack.length < 14 * K2) return null;
-    const top = lack.sort((p, q) => q[0] - p[0]).slice(0, Math.ceil(lack.length * 0.2)), [by, bb, br] = [0, 1, 2].map((c) => top.reduce((t, [, i]) => t + img[c][i], 0) / top.length);
-    return toRgb([by, bb, br]);
-  };
-  measure();
-  relax(rims(), 12);
-  for (let r = 0; r < 5; r++) {
-    sow(false);
-    relax(rims(), 8);
-    const c = colors.length < 24 && r < 4 ? sow(true) : null;
-    if (!c) break;
-    colors = [...colors, c];
-    pal = colors.map((q) => luma(...q));
-  }
-
-  // ---- 細い線にしか使われていない色は、ぼけて薄く読まれている。いちばん合う濃さに直す
+  // ---- 太い所（芯）と、細い所
   const R = Math.max(1, Math.round(1.3 * k));
   const cores = () => {
     const out = new Uint8Array(n), count = colors.map(() => 0);
@@ -272,6 +246,159 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
     for (let i = 0; i < n; i++) { out[i] = out[i] === 2 && label[i] >= 0 ? 1 : 0; if (out[i]) count[label[i]]++; }
     return { out, count };
   };
+  /** 芯のない、細い所だけの部分 */
+  const thin = (): number[][] => {
+    const { out: core } = cores(), seen = new Uint8Array(n), parts: number[][] = [];
+    for (let s = 0; s < n; s++) {
+      if (seen[s] || label[s] < 0) continue;
+      const c = label[s], list = [s];
+      let solid = false;
+      seen[s] = 1;
+      for (let q = 0; q < list.length; q++) {
+        const i = list[q];
+        if (core[i]) solid = true;
+        if (!inside(i)) { solid = true; continue; }
+        for (const d of N8) if (!seen[i + d] && label[i + d] === c) { seen[i + d] = 1; list.push(i + d); }
+      }
+      if (!solid) parts.push(list);
+    }
+    return parts;
+  };
+  /**
+   * 2つの色にはさまれた細い筋で、元の画像の色もその2つの混ざりなら、境目のにじみ。どちらかの色に分ける。
+   * まっすぐな境目では、にじみの1列が同じ濃さで続くので、合い方だけで決めると独立した色に見えてしまう。
+   */
+  const unblend = () => {
+    for (let r = 0; r < 3; r++) {
+      const todo = new Set<number>();
+      for (const list of thin()) {
+        const c = label[list[0]], side = pal.map(() => 0);
+        let rim = 0;
+        for (const i of list) for (let t = 0; t < 4; t++) { const l = label[i + N8[t]]; if (l >= 0 && l !== c) { side[l]++; rim++; } }
+        if (!rim || (2 * list.length) / rim > Math.max(1.4, BAND * k)) continue;
+        const [a, b] = side.map((_, j) => j).sort((p, q) => side[q] - side[p]);
+        if (b === undefined || side[b] < rim * 0.2) continue;
+        // はさんでいる2色を結ぶ線から、どれだけ外れた色か。縁がくっきりしすぎた画像では、少しはみ出すこともある
+        const p = pal[a], d = pal[b].map((v, j) => v - p[j]), l = d.reduce((s, x) => s + x * x, 0);
+        const off = (q: number[]) => {
+          const u = Math.min(1.1, Math.max(-0.2, d.reduce((s, x, j) => s + x * (q[j] - p[j]), 0) / l));
+          return Math.hypot(...q.map((x, j) => x - p[j] - u * d[j]));
+        };
+        // 実際の画像の色が、割り当てた色よりも「2色の混ざり」にずっと近ければ、その色はそこにはない
+        if (off(img.map((q) => list.reduce((s, i) => s + q[i], 0) / list.length)) > Math.max(0.05, 0.35 * off(pal[c]))) continue;
+        for (const i of list) { put(i, gain(i, a) < gain(i, b) ? a : b); todo.add(i); for (const d of N8) todo.add(i + d); }
+      }
+      if (!todo.size) return;
+      relax([...todo], 8);
+    }
+  };
+  // ---- 細い所にしか使われていない色を、丸ごと別の色に置き換えてみる。線がぼけて薄く見えただけの色なら、
+  // 濃い色の細い線に直しても、合い方は変わらない
+  const darken = () => {
+    const { count: thick } = cores(), area = colors.map(() => 0);
+    for (const l of label) if (l >= 0) area[l]++;
+    const order = colors.map((_, j) => j).filter((j) => area[j] && thick[j] <= 40 * K2).sort((a, b) => area[a] - area[b]);
+    for (const c of order) {
+      const at: number[] = [], side = colors.map(() => 0);
+      for (let i = 0; i < n; i++) if (label[i] === c) { at.push(i); if (inside(i)) for (const d of N8) if (label[i + d] >= 0) side[label[i + d]]++; }
+      if (!at.length || at.length > 9000 * K2) continue;
+      side[c] = 0;
+      const bg = side.indexOf(Math.max(...side)), p = pal[c], q = pal[bg];
+      // となりの色から見て、同じ向きで、より離れた色
+      const like = colors.map((_, t) => t).filter((t) => {
+        if (t === c || t === bg || !area[t]) return false;
+        const d = pal[t].map((v, i) => v - q[i]), l = d.reduce((a, v) => a + v * v, 0), u = d.reduce((a, v, i) => a + v * (p[i] - q[i]), 0) / l;
+        return u > 0.25 && u < 1.1 && Math.hypot(...d.map((v, i) => p[i] - q[i] - u * v)) < 0.07;
+      });
+      for (const t of like) {
+        const log: [number, number][] = [];
+        let sum = 0;
+        for (const i of at) { if (!inside(i)) continue; sum += gain(i, t); log.push([i, c]); put(i, t); }
+        const todo = new Set<number>();
+        for (const i of at) if (inside(i)) { todo.add(i); for (const d of N8) todo.add(i + d); }
+        sum += relax([...todo], 10, log);
+        if (sum < at.length * KEEP_AREA) { area[t] += at.length; area[c] = 0; break; }
+        for (let q = log.length - 1; q >= 0; q--) put(log[q][0], log[q][1]);
+      }
+    }
+  };
+
+  // ---- 線がまるごと抜けている所を探し、いちばん合う色を置く。合う色がなければ、色の一覧に足す
+  const dot: [number, number][] = [], rho = Math.max(0.5, 0.45 * k);
+  for (let v = -Math.floor(rho); v <= rho; v++) for (let u = -Math.floor(rho); u <= rho; u++) if (u * u + v * v <= rho * rho) dot.push([u, v]);
+  const at = (s: Float32Array, d: number) => (d < s.length ? s[d] : 0);
+  const heavy = spread.map((s) => dot.reduce((a, [u, v]) => a + dot.reduce((b, [x, y]) => b + at(s, Math.abs(u - x)) * at(s, Math.abs(v - y)), 0), 0));
+  const ring = 2 * Math.PI * rho * EDGE * k;
+  const strong = (i: number) => miss[0][i] ** 2 + miss[1][i] ** 2 + miss[2][i] ** 2;
+  const edge = Math.ceil(rho) + 1;
+  /** 画素 i のまわりに足りない色。点（dot）の範囲で合計する */
+  const wanting = (i: number) => miss.map((q) => dot.reduce((t, [u, v]) => t + q[i + v * w + u], 0));
+  /** 画素 i の所に色 b の線があるとしたら、足りない分をどれだけ説明できるか。線の太さは自由なので、薄いほうへは割り引かない */
+  const explain = (a: number, b: number, m: number[]) => {
+    let p = 0, q = 0;
+    for (let c = 0; c < 3; c++) { const d = pal[b][c] - pal[a][c]; p += d * m[c]; q += d * d * heavy[c]; }
+    const u = q ? Math.min(1, p / q) : 0;
+    return u < 0.25 ? 0 : 2 * u * p - u * u * q;
+  };
+  const sow = (add: boolean): RGB | null => {
+    const lack: [number, number][] = [], spots: number[] = [], where = new Map<number, number>();
+    for (let y = edge; y < h - edge; y++) for (let x = edge; x < w - edge; x++) {
+      const i = y * w + x, a = label[i];
+      if (a < 0 || strong(i) < 6e-4) continue;
+      const m = wanting(i);
+      if (!add) {
+        if (pal.some((_, b) => explain(a, b, m) > SOW * K2 + ring)) { where.set(i, spots.length); spots.push(i); }
+        continue;
+      }
+      let low = 0;
+      pal.forEach((_, b) => { if (b !== a) low = Math.max(low, explain(a, b, m)); });
+      const most = m.reduce((t, v, c) => t + (v * v) / heavy[c], 0);
+      if (most > SOW * K2 && low < most * 0.6) lack.push([strong(i), i]);
+    }
+    if (!add) {
+      // つながった1本の線には、1つの色を選ぶ。画素ごとに選ぶと、線の途中で色が入れかわる
+      const seen = new Uint8Array(spots.length);
+      for (let s = 0; s < spots.length; s++) {
+        if (seen[s]) continue;
+        const list = [s];
+        seen[s] = 1;
+        for (let q = 0; q < list.length; q++) for (const d of N8) { const t = where.get(spots[list[q]] + d); if (t !== undefined && !seen[t]) { seen[t] = 1; list.push(t); } }
+        const score = pal.map(() => 0);
+        for (const t of list) { const i = spots[t], m = wanting(i); pal.forEach((_, b) => { score[b] += explain(label[i], b, m); }); }
+        const top = Math.max(...score);
+        // どれでも同じくらい説明できるなら、いちばん控えめな色
+        const main = pal.map((_, b) => b).filter((b) => score[b] > top * 0.97)
+          .sort((p, q) => Math.hypot(...pal[p].map((v, c) => v - pal[label[spots[s]]][c])) - Math.hypot(...pal[q].map((v, c) => v - pal[label[spots[s]]][c])))[0];
+        for (const t of list) {
+          const i = spots[t], a = label[i], m = wanting(i), can = pal.map((_, b) => (b === a ? 0 : explain(a, b, m))), most = Math.max(...can);
+          if (most < SOW * K2 + ring) continue;
+          const to = can[main] > most * 0.7 ? main : can.indexOf(most);
+          let e = 0;
+          for (let c = 0; c < 3; c++) { const d = pal[to][c] - pal[a][c]; e += d * d * heavy[c] - 2 * d * m[c]; }
+          if (e < 0) { for (const [u, v] of dot) { const j = i + v * w + u; if (label[j] === a) put(j, to); } } else put(i, to);
+        }
+      }
+      return null;
+    }
+    if (lack.length < 14 * K2) return null;
+    const top = lack.sort((p, q) => q[0] - p[0]).slice(0, Math.ceil(lack.length * 0.2)), [by, bb, br] = [0, 1, 2].map((c) => top.reduce((t, [, i]) => t + img[c][i], 0) / top.length);
+    return toRgb([by, bb, br]);
+  };
+  measure();
+  relax(rims(), 12);
+  for (let r = 0; r < 5; r++) {
+    sow(false);
+    relax(rims(), 8);
+    const c = colors.length < 24 && r < 4 ? sow(true) : null;
+    if (!c) break;
+    colors = [...colors, c];
+    pal = colors.map((q) => luma(...q));
+  }
+
+  unblend();
+  darken();
+
+  // ---- 細い線にしか使われていない色は、ぼけて薄く読まれている。いちばん合う濃さに直す
   const { count } = cores();
   let moved = false;
   colors = colors.map((c, j) => {
@@ -300,71 +427,58 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
     if (y[0] < 0.1) { y[1] *= 0.3; y[2] *= 0.3; }
     return toRgb(y as RGB);
   });
-  if (moved) {
-    // 直した結果、ほとんど同じ色になったものは1色にする
-    const area = colors.map(() => 0), lab = colors.map((c) => labOf(toHex(c))), into = colors.map((_, j) => j);
-    for (const l of label) if (l >= 0) area[l]++;
-    const order = colors.map((_, j) => j).sort((a, b) => count[b] - count[a] || area[b] - area[a]);
-    order.forEach((c, q) => {
-      if (count[c] > 40 * K2) return;
-      for (const t of order.slice(0, q)) {
+  // 細い線の色で、ほかの色とほとんど同じものは、1つの色にそろえる。同じ黒が2色に分かれて読まれるのを防ぐ
+  {
+    const area = colors.map(() => 0), side = colors.map(() => colors.map(() => 0)), lab = colors.map((c) => labOf(toHex(c))), into = colors.map((_, j) => j);
+    for (let i = 0; i < n; i++) if (label[i] >= 0) { area[label[i]]++; if (inside(i)) for (let t = 0; t < 4; t++) { const l = label[i + N8[t]]; if (l >= 0 && l !== label[i]) side[label[i]][l]++; } }
+    const order = colors.map((_, j) => j).filter((j) => area[j]).sort((a, b) => count[b] - count[a] || area[b] - area[a]);
+    order.forEach((c, r) => {
+      // 線にしか使われていない色か。太めの線には、少しだけ芯がある
+      const slim = count[c] < Math.max(40 * K2, area[c] * 0.2);
+      const rim = side[c].reduce((s, v) => s + v, 0);
+      for (const t of order.slice(0, r)) {
         const p = lab[c], q = lab[t], tint = Math.hypot(p[1] - q[1], p[2] - q[2]), d = Math.hypot(p[0] - q[0], tint);
-        // 黒と、ほとんど黒の差は見分けにくい
-        if (into[t] === t && (d < 0.04 || (p[0] + q[0] < 0.65 && tint < 0.03 && d < 0.2))) { into[c] = t; return; }
+        // 下地とよく似た色の線は、わずかな差でも線として見えるので、下地には混ぜない。黒と、ほとんど黒の差は見分けにくい
+        const under = side[c][t] > rim * 0.4;
+        // JPEGでは、暗い線の色みが、となりの塗りの色みに引きずられる。明るさがほぼ同じなら、同じ色とみなす
+        const same = Math.hypot(...colors[c].map((v, j) => v - colors[t][j])) < 14 || (Math.abs(p[0] - q[0]) < 0.03 && p[0] + q[0] < 0.7 && tint < 0.055);
+        if (into[t] === t && (same || (slim && (d < (under ? 0.04 : 0.065) || (p[0] + q[0] < 0.7 && tint < 0.055 && d < 0.2 && !(under && d > 0.08)))))) { into[c] = t; moved = true; return; }
       }
     });
-    for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = into[label[i]];
-    pal = colors.map((c) => luma(...c));
-    measure();
-    relax(rims(), 8);
-  }
-
-  // ---- 細い所にしか使われていない色を、丸ごと別の色に置き換えてみる。線がぼけて薄く見えただけの色なら、
-  // 濃い色の細い線に直しても、合い方は変わらない
-  {
-    const { count: thick } = cores(), area = colors.map(() => 0);
-    for (const l of label) if (l >= 0) area[l]++;
-    const order = colors.map((_, j) => j).filter((j) => area[j] && thick[j] <= 40 * K2).sort((a, b) => area[a] - area[b]);
-    for (const c of order) {
-      const at: number[] = [], side = colors.map(() => 0);
-      for (let i = 0; i < n; i++) if (label[i] === c) { at.push(i); if (inside(i)) for (const d of N8) if (label[i + d] >= 0) side[label[i + d]]++; }
-      if (!at.length || at.length > 9000 * K2) continue;
-      side[c] = 0;
-      const bg = side.indexOf(Math.max(...side)), p = pal[c], q = pal[bg];
-      // となりの色から見て、同じ向きで、より離れた色
-      const like = colors.map((_, t) => t).filter((t) => {
-        if (t === c || t === bg || !area[t]) return false;
-        const d = pal[t].map((v, i) => v - q[i]), l = d.reduce((a, v) => a + v * v, 0), u = d.reduce((a, v, i) => a + v * (p[i] - q[i]), 0) / l;
-        return u > 0.25 && u < 1.1 && Math.hypot(...d.map((v, i) => p[i] - q[i] - u * v)) < 0.07;
-      });
-      for (const t of like) {
-        const log: [number, number][] = [];
-        let sum = 0;
-        for (const i of at) { if (!inside(i)) continue; sum += gain(i, t); log.push([i, c]); put(i, t); }
-        const todo = new Set<number>();
-        for (const i of at) if (inside(i)) { todo.add(i); for (const d of N8) todo.add(i + d); }
-        sum += relax([...todo], 10, log);
-        if (sum < at.length * KEEP_AREA) { area[t] += at.length; area[c] = 0; break; }
-        for (let q = log.length - 1; q >= 0; q--) put(log[q][0], log[q][1]);
-      }
+    if (moved) {
+      for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = into[label[i]];
+      pal = colors.map((c) => luma(...c));
+      measure();
+      relax(rims(), 8);
     }
   }
+
+  darken();
+
+  // ---- 1本の線の途中だけが別の色になっている所を、つながる先の色に直してみる
+  for (const list of thin()) {
+    const c = label[list[0]], side = pal.map(() => 0);
+    if (list.length > 1500 * K2 || list.some((i) => label[i] !== c)) continue;
+    let rim = 0;
+    for (const i of list) for (const d of N8) { const l = label[i + d]; if (l >= 0 && l !== c) { side[l]++; rim++; } }
+    const gap = (t: number) => Math.hypot(...pal[t].map((v, i) => v - pal[c][i]));
+    // 線のわきの色よりも、いまの色に近い色だけを試す
+    const beside = (t: number) => Math.min(...side.map((v, j) => (j !== t && v > rim * 0.15 ? gap(j) : Infinity)));
+    // ぼけた線は薄くなることはあっても、濃くはならない。はっきりしたほうの色には直しやすく、逆は合い方が良くなるときだけにする
+    const clear = (t: number, own: number) => side.reduce((s, v, j) => s + (j === t ? 0 : v * Math.hypot(...pal[j].map((x, i) => x - pal[own][i]))), 0);
+    for (const t of side.map((_, j) => j).filter((j) => side[j] && side[j] <= rim * 0.6 && gap(j) < beside(j) * 0.8).sort((a, b) => gap(a) - gap(b))) {
+      const log: [number, number][] = [], todo = new Set<number>();
+      let sum = 0;
+      for (const i of list) { sum += gain(i, t); log.push([i, c]); put(i, t); todo.add(i); for (const d of N8) todo.add(i + d); }
+      sum += relax([...todo], 6, log);
+      if (sum < (clear(t, t) > clear(t, c) ? list.length * KEEP_LINE : 0)) break;
+      for (let q = log.length - 1; q >= 0; q--) put(log[q][0], log[q][1]);
+    }
+  }
+  unblend();
 
   // ---- 小さな部分や細い筋は、なくしてみて、合い方がほとんど変わらなければ取り除く
-  const { out: core } = cores(), seen = new Uint8Array(n), parts: number[][] = [];
-  for (let s = 0; s < n; s++) {
-    if (seen[s] || label[s] < 0) continue;
-    const c = label[s], list = [s];
-    let solid = false;
-    seen[s] = 1;
-    for (let q = 0; q < list.length; q++) {
-      const i = list[q];
-      if (core[i]) solid = true;
-      if (!inside(i)) { solid = true; continue; }
-      for (const d of N8) if (!seen[i + d] && label[i + d] === c) { seen[i + d] = 1; list.push(i + d); }
-    }
-    if (!solid && list.length < 1500 * K2) parts.push(list);
-  }
+  const parts = thin().filter((p) => p.length < 1500 * K2);
   let work = 4e5 * Math.max(1, K2);
   for (const list of parts.sort((a, b) => a.length - b.length)) {
     const c = label[list[0]];
@@ -388,15 +502,18 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
     }
     if (sum > K2 * KEEP + list.length * KEEP_AREA) for (let q = log.length - 1; q >= 0; q--) put(log[q][0], log[q][1]);
   }
-  relax(rims(), 4);
+  // 画素の半分にかかる境目では、1つおきのギザギザでも合い方は同じになる。最後に、なめらかなほうへそろえる
+  stiff = SMOOTH;
+  relax(rims(), 8);
   return { label, colors };
 };
 
 /**
- * できあがりの色分けと元の画像を、少し離れて見るようにぼかして比べ、いちばん大きく違う所の広さを返す（画素の数）。
+ * できあがりの色分けと元の画像を、少し離れて見るようにぼかして比べ、はっきり違う所があるかを調べる。
  * 境目のわずかなずれはぼかすと消え、線の抜けや余計な線、色の取りちがえは残る。
+ * 1か所が広く違う場合と、点線のように、小さな違いが絵のあちこちに続く場合の両方を見る。
  */
-export const compare = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): number => {
+export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): boolean => {
   // ぼかすので、半分の大きさで比べれば足りる
   const W = w >> 1, H = h >> 1, n = W * H, pal = colors.map((c) => luma(...c)), g = kernel(Math.max(1.1, 0.65 * k)), d = [0, 1, 2].map(() => new Float32Array(n)), far = new Float32Array(n);
   for (let y = 0; y < 2 * H; y++) for (let x = 0; x < 2 * W; x++) {
@@ -406,14 +523,83 @@ export const compare = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: 
     d[0][j] += (v / 255 - p[0]) / 4; d[1][j] += ((0.564 * (b - v)) / 255 - p[1]) / 4; d[2][j] += ((0.713 * (r - v)) / 255 - p[2]) / 4;
   }
   for (const c of d) { const b = blur(c, W, H, g); for (let i = 0; i < n; i++) far[i] += b[i] * b[i]; }
-  const bad = Uint8Array.from(far, (v) => (v > APART * APART ? 1 : 0));
-  let most = 0;
-  for (let s = 0; s < n; s++) {
-    if (!bad[s]) continue;
-    const list = [s];
-    bad[s] = 0;
-    for (let q = 0; q < list.length; q++) for (const d of [-1, 1, -W, W, W + 1, W - 1, 1 - W, -1 - W]) if (bad[list[q] + d]) { bad[list[q] + d] = 0; list.push(list[q] + d); }
-    most = Math.max(most, list.length);
+  return ([[APART, PATCH, Infinity], [CLEAR, PATCH, SCATTER]] as const).some(([apart, one, all]) => {
+    const bad = Uint8Array.from(far, (v) => (v > apart * apart ? 1 : 0));
+    let most = 0, sum = 0;
+    for (let s = 0; s < n; s++) {
+      if (!bad[s]) continue;
+      const list = [s];
+      bad[s] = 0;
+      for (let q = 0; q < list.length; q++) for (const d of [-1, 1, -W, W, W + 1, W - 1, 1 - W, -1 - W]) if (bad[list[q] + d]) { bad[list[q] + d] = 0; list.push(list[q] + d); }
+      most = Math.max(most, list.length);
+      if (list.length > 3) sum += list.length;
+    }
+    return most * 4 > one || sum * 4 > all;
+  });
+};
+
+/**
+ * にじみらしい色が残っているか。ごく細い線にだけ使われ、まわりの色と、絵にあるもっとはっきりした色との
+ * ちょうど間にある色は、細い線がぼけて薄く読まれたものかもしれない。
+ */
+export const faded = (label: Int8Array, w: number, h: number, colors: RGB[]): boolean => {
+  const pal = colors.map((c) => luma(...c)), area = pal.map(() => 0), side = pal.map(() => pal.map(() => 0));
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, l = label[i];
+    if (l < 0) continue;
+    area[l]++;
+    for (const j of [i - 1, i + 1, i - w, i + w]) if (label[j] >= 0 && label[j] !== l) side[l][label[j]]++;
   }
-  return most * 4;
+  return pal.some((p, c) => {
+    const rim = side[c].reduce((s, v) => s + v, 0), q = pal[side[c].indexOf(Math.max(...side[c]))];
+    if (area[c] < FAINT || (2 * area[c]) / rim > 3) return false;
+    return pal.some((o, t) => {
+      const d = o.map((v, i) => v - q[i]), l = d.reduce((s, v) => s + v * v, 0), u = d.reduce((s, v, i) => s + v * (p[i] - q[i]), 0) / l;
+      return t !== c && area[t] > 0 && l > 0.04 && u > 0.2 && u < 0.85 && Math.hypot(...d.map((v, i) => p[i] - q[i] - u * v)) < 0.06;
+    });
+  });
+};
+
+/** 境目に1画素だけ出た歯や、1画素だけ欠けた所をならす。1画素ずつ順に直すので、1つおきの歯は、つながった1列になる */
+const comb = (label: Int8Array, w: number, h: number) => {
+  for (let r = 0; r < 2; r++) for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, l = label[i];
+    let same = 0, other = -1, mixed = false;
+    for (const j of [i - 1, i + 1, i - w, i + w]) if (label[j] === l) same++; else if (other < 0) other = label[j]; else if (other !== label[j]) mixed = true;
+    if (l >= 0 && other >= 0 && same < 2 && !mixed) label[i] = other;
+  }
+};
+
+/**
+ * できあがりで約0.35mmより細い線（長いほうを1400画素、150mmとして3画素まで）が、あちこちにあるか。
+ * これより細い線は、画像に元の色や形が残りきらないので、きれいに読めたとは言いきれない。
+ */
+export const hairlines = (found: Int8Array, w: number, h: number): boolean => {
+  const n = w * h, slim = new Uint8Array(n), label = found.slice();
+  // 太い線のふちの歯を、細い線と数えないようにする
+  comb(label, w, h);
+  for (const [step, len, lines] of [[1, w, h], [w, h, w]] as const) for (let q = 0; q < lines; q++) {
+    const o = step === 1 ? q * w : q;
+    for (let a = 0, b = 0; a < len; a = b) {
+      const l = label[o + a * step];
+      while (b < len && label[o + b * step] === l) b++;
+      if (l >= 0 && a > 0 && b < len && b - a <= 3) for (let t = a; t < b; t++) slim[o + t * step] = 1;
+    }
+  }
+  let sum = 0;
+  for (let s = 0; s < n; s++) {
+    if (!slim[s]) continue;
+    const c = label[s], list = [s];
+    slim[s] = 0;
+    for (let q = 0; q < list.length; q++) {
+      const x = list[q] % w;
+      for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) {
+        const j = list[q] + v * w + u;
+        if (x + u >= 0 && x + u < w && slim[j] && label[j] === c) { slim[j] = 0; list.push(j); }
+      }
+    }
+    // とがった角の先などの短い所は数えない
+    if (list.length > 90) sum += list.length;
+  }
+  return sum > 400;
 };

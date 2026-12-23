@@ -72,7 +72,12 @@ export interface Doc {
   shapes: Shape[];
   colors: Color[];
   settings: Settings;
+  /** 画像から取り込んだ絵で、元の画像との見くらべが必要なわけ。見くらべが済んだら消す */
+  doubt?: Doubt;
 }
+
+/** differs＝元の画像と違う所がある、thin＝とても細い線がある、small＝画素が足りない画像、rough＝写真や色の多い絵など、細部を省いて置き換えた */
+export type Doubt = 'differs' | 'thin' | 'small' | 'rough';
 
 /** 平面での分割結果。単位はmm、yは下向き */
 export interface LayoutResult {

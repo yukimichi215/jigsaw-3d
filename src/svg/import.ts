@@ -1,11 +1,11 @@
 import { toHex, type RGB } from '../core/color.ts';
 import { applyMat, bounds, dash, ellipseRing, IDENT, mul, roundRect, strokeRings, type Box, type Cap, type Join, type Mat } from '../core/geom.ts';
 import { flattenPath, matScale, type SubPath } from '../core/path.ts';
-import type { FillRule, Ring } from '../core/types.ts';
+import type { Doubt, FillRule, Ring } from '../core/types.ts';
 import { traceAlpha } from './trace.ts';
 
 export interface RawShape { rings: Ring[]; rule: FillRule; hex: string; clips?: { rings: Ring[]; rule: FillRule }[] }
-export interface Imported { shapes: RawShape[]; frame: Box; notes: string[] }
+export interface Imported { shapes: RawShape[]; frame: Box; notes: string[]; doubt?: Doubt }
 
 export class ImportError extends Error {}
 

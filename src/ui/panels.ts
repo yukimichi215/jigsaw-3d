@@ -1,5 +1,5 @@
 import { autoHeights, BASE, colorDist, respace, type HeightOrder } from '../core/color.ts';
-import type { BoardShape, Check, Doc, ExportKind, Inspection } from '../core/types.ts';
+import type { BoardShape, Check, Doc, Doubt, ExportKind, Inspection } from '../core/types.ts';
 import { ImportError, FONTS } from '../svg/import.ts';
 import { download, h, icon, s, toast } from './dom.ts';
 import { recolor, retype, shiftShape } from './edit.ts';
@@ -94,6 +94,14 @@ const goto = (step: Step) => {
 export const go = goto;
 const next = (step: Step, label: string) => h('button', { type: 'button', class: 'primary next', onclick: () => goto(step) }, label);
 
+/** 画像から取り込んだ絵で、元の画像と見くらべてほしいこと */
+const DOUBTS: Record<Doubt, [string, string]> = {
+  differs: ['元の画像と違って見えるところがあります', '線の途切れ、余計な色、消えた線がないか、元の画像と見くらべてください。'],
+  thin: ['とても細い線があります', '線の途切れや色の変化がないか、元の画像と見くらべてください。'],
+  small: ['小さい画像から作った絵です', '細い線や文字が崩れていないか、元の画像と見くらべてください。'],
+  rough: ['細かい部分を省いて置き換えた絵です', '消えて困る部分がないか、元の画像と見くらべてください。'],
+};
+
 // ---------- 1. 絵を選ぶ ----------
 const SAMPLES = [['fuji', '富士山と桜'], ['cat', 'ねこ'], ['rocket', 'ロケット'], ['fish', 'さかな']];
 
@@ -104,10 +112,11 @@ const stepArt = (): Panel => {
   const el = body(
     section('絵を選ぶ',
       h('button', { type: 'button', class: 'drop', onclick: pickFile }, icon('file', 30), h('strong', {}, '絵のファイルを選ぶ'), h('span', {}, 'ここにドロップしても開けます')),
-      hint('SVG、PNG、JPEGが使えます。ファイルは外へ送りません。'),
+      hint('SVG、PNG、JPEGが使えます。画像は、12色までのはっきりしたイラストやロゴが向いています。写真や細かい絵は向きません。'),
+      hint('ファイルは外へ送りません。'),
       fold('くわしく', '',
         hint('いちばんきれいに仕上がるのはSVGです。Illustrator、Inkscape、Canva、Figmaなどから書き出せます。'),
-        hint('PNGとJPEGは、12色までの絵に置き換えて開きます。色の境目がはっきりしたイラストやロゴが向いています。'))),
+        hint('PNGとJPEGは、12色までの絵に置き換えて開きます。長いほうが640ドット以上、線の太さが絵の幅の400分の1以上（15cmのパズルで0.4mm）あると、きれいに仕上がります。'))),
     section('見本で試す', h('div', { class: 'samples' }, ...SAMPLES.map(([id, name]) => h('button', {
       type: 'button', onclick: async () => {
         try { await openSvg(await (await fetch(`samples/${id}.svg`)).text(), name); } catch (e) { report(e); }
@@ -420,13 +429,15 @@ const stepSave = (v: SaveView): Panel => {
       c.pieces?.length ? h('button', { type: 'button', class: 'plain', onclick: () => v.mark(c.pieces!) }, '場所を見る') : null,
       c.fixes?.length ? h('div', { class: 'btns' }, ...c.fixes.map((f) => h('button', { type: 'button', onclick: () => applyFix(f) }, f.label))) : null));
   const render = (i: Inspection, d: Doc) => {
-    const bad = i.checks.filter((c) => c.level !== 'ok'), ok = i.checks.filter((c) => c.level === 'ok');
-    const worst = bad.some((c) => c.level === 'bad') ? 'bad' : bad.length ? 'warn' : 'ok';
+    const bad = i.checks.filter((c) => c.level !== 'ok'), doubt = d.doubt && DOUBTS[d.doubt], ok = i.checks.filter((c) => c.level === 'ok');
+    const worst = bad.some((c) => c.level === 'bad') ? 'bad' : bad.length || doubt ? 'warn' : 'ok';
     result.replaceChildren(
       h('p', { class: `verdict ${worst}` }, { ok: 'このまま印刷できます', warn: '印刷できますが、気になる点があります', bad: '直したほうがよい点があります' }[worst]),
-      ...bad.map(row));
+      ...bad.map(row),
+      ...(doubt ? [h('div', { class: 'check-row warn' }, icon('warn'), h('div', {}, h('strong', {}, doubt[0]), h('p', {}, doubt[1]),
+        h('div', { class: 'btns' }, h('button', { type: 'button', onclick: () => { const { doubt: _, ...rest } = store.doc!; store.commit(rest); } }, '見くらべて確かめた'))))] : []));
     // 調べた中身は、問題がないときだけ見られるようにする。直す点があるときは、そこに集中してもらう
-    passed.hidden = !!bad.length;
+    passed.hidden = !!bad.length || !!doubt;
     passed.lastElementChild!.replaceChildren(...ok.map(row));
     const total = i.grams + i.trayGrams, hours = (n: number) => (n < 1 ? `${Math.max(1, Math.round(n * 6)) * 10}分` : `${Math.round(n)}時間`);
     // 実際の速さは機種と設定で大きく変わるので、速い機種と標準的な機種の幅で示す

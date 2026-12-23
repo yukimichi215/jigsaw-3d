@@ -62,7 +62,7 @@ const openArt = async (r: Imported, name: string) => {
   colors = autoHeights({ shapes, colors }, 'front', base.layer);
   const prev = store.doc;
   hush();
-  store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) } }));
+  store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) }, ...(r.doubt ? { doubt: r.doubt } : {}) }));
   store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'fill', notes, prev });
   if (!notes.length) announce(name, prev);
 };
@@ -150,7 +150,8 @@ export const parseProject = (text: string): Doc => {
     else st[k] = v;
   }
   if (!(d.settings as Partial<Settings> | undefined)?.ratio) st.ratio = (st.width as number) / (st.height as number);
-  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings };
+  const doubt = (['differs', 'thin', 'small', 'rough'] as const).find((q) => q === d.doubt);
+  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings, ...(doubt ? { doubt } : {}) };
 };
 
 /** 設定できる範囲 */
