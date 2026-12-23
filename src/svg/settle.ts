@@ -514,12 +514,8 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
   return { label, colors };
 };
 
-/**
- * できあがりの色分けと元の画像を、少し離れて見るようにぼかして比べ、はっきり違う所があるかを調べる。
- * 境目のわずかなずれはぼかすと消え、線の抜けや余計な線、色の取りちがえは残る。
- * 1か所が広く違う場合と、点線のように、小さな違いが絵のあちこちに続く場合の両方を見る。
- */
-export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): boolean => {
+/** できあがりの色分けと元の画像を、ぼかして比べた差（2乗）。半分の大きさで計算する */
+const blurred = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): { far: Float32Array; W: number; H: number } => {
   // ぼかすので、半分の大きさで比べれば足りる
   const W = w >> 1, H = h >> 1, n = W * H, pal = colors.map((c) => luma(...c)), g = kernel(Math.max(1.1, 0.65 * k)), d = [0, 1, 2].map(() => new Float32Array(n)), far = new Float32Array(n);
   for (let y = 0; y < 2 * H; y++) for (let x = 0; x < 2 * W; x++) {
@@ -529,6 +525,23 @@ export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: 
     d[0][j] += (v / 255 - p[0]) / 4; d[1][j] += ((0.564 * (b - v)) / 255 - p[1]) / 4; d[2][j] += ((0.713 * (r - v)) / 255 - p[2]) / 4;
   }
   for (const c of d) { const b = blur(c, W, H, g); for (let i = 0; i < n; i++) far[i] += b[i] * b[i]; }
+  return { far, W, H };
+};
+
+/** ぼかして比べたとき、はっきり違う画素の数。2つの色分けの、どちらが元の画像に近いかを決めるのに使う */
+export const misfit = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): number => {
+  let c = 0;
+  for (const v of blurred(label, rgb, w, h, k, colors).far) if (v > APART * APART) c++;
+  return c;
+};
+
+/**
+ * できあがりの色分けと元の画像を、少し離れて見るようにぼかして比べ、はっきり違う所があるかを調べる。
+ * 境目のわずかなずれはぼかすと消え、線の抜けや余計な線、色の取りちがえは残る。
+ * 1か所が広く違う場合と、点線のように、小さな違いが絵のあちこちに続く場合の両方を見る。
+ */
+export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): boolean => {
+  const { far, W, H } = blurred(label, rgb, w, h, k, colors), n = W * H;
   return ([[APART, PATCH, Infinity], [CLEAR, PATCH, SCATTER]] as const).some(([apart, one, all]) => {
     const bad = Uint8Array.from(far, (v) => (v > apart * apart ? 1 : 0));
     let most = 0, sum = 0;

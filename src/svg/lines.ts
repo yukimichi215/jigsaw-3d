@@ -102,14 +102,15 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
 /** 線の色が同じとみなす差。暗い色どうしの差は目に見えにくい */
 const alike = (c: RGB) => (c[0] + c[1] + c[2] < 200 ? 42 : 22);
 
+const light = (q: RGB) => 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
 /** a が、c の色みだけを薄くした色か */
 const washed = (a: RGB, c: RGB) => {
-  const y = (q: RGB) => 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2], u = a.map((v) => v - y(a)), v = c.map((e) => e - y(c)), p = Math.hypot(...u), q = Math.hypot(...v);
-  return Math.abs(y(a) - y(c)) < 18 && p > 10 && p < q + 8 && u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > 0.85 * p * q;
+  const u = a.map((v) => v - light(a)), v = c.map((e) => e - light(c)), p = Math.hypot(...u), q = Math.hypot(...v);
+  return Math.abs(light(a) - light(c)) < 18 && p > 10 && p < q + 8 && u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > 0.85 * p * q;
 };
 
-/** 取り込んだ色分けの中で、消えたり別の色になったりした線だけを、本当の色で引き直す。色が足りなければ colors に足す */
-export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uint8ClampedArray, w: number, h: number, k: number, from: number, jpeg: boolean) => {
+/** 取り込んだ色分けの中で、消えたり別の色になったりした線だけを、本当の色で引き直す。色が足りなければ colors に足す。引き直した線があれば true */
+export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uint8ClampedArray, w: number, h: number, k: number, from: number, jpeg: boolean): boolean => {
   let changed = false;
   const mark = new Map<number, RGB>();
   const used = colors.map(() => 0);
@@ -121,6 +122,9 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
   };
   for (const q of list) {
     const spot = (i: number): [number, number] => [((i % from) + 0.5) * k - 0.5, (Math.floor(i / from) + 0.5) * k - 0.5];
+    // JPEGでは、線のわきに、下地と明るさが同じで色みだけちがう帯が写る。これは線ではない
+    const under = q.core[q.core.length >> 1].bg;
+    if (jpeg && apart(q.hex, under) < 50 && Math.abs(light(q.hex) - light(under)) < 14) continue;
     let ok = 0;
     for (const { i } of q.core) { const [x, y] = spot(i), l = label[Math.round(y) * w + Math.round(x)]; if (l >= 0 && apart(colors[l], q.hex) < alike(q.hex)) ok++; }
     let mine = near(q.hex, alike(q.hex));
@@ -145,7 +149,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
         else if (back >= 0 && t < 0.45 && label[j] !== mine) label[j] = back;
       }
     }
-  }  if (!changed) return;
+  }  if (!changed) return false;
   // 別の色の線が混ざっていた色は、にごっている。線を分けたあとの、太い所の画素だけで色を決め直す
   const thick = colors.map(() => [[], [], []] as number[][]);
   for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
@@ -177,4 +181,5 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
   });
   for (let r = 0; r < 3; r++) into.forEach((q, j) => { into[j] = into[q]; });
   for (let i = 0; i < label.length; i++) if (label[i] >= 0) label[i] = into[label[i]];
+  return true;
 };

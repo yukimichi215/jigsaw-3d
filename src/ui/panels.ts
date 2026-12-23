@@ -97,14 +97,14 @@ const next = (step: Step, label: string) => h('button', { type: 'button', class:
 
 /** 画像から取り込んだ絵で、元の画像と見くらべてほしいこと */
 const DOUBTS: Record<Doubt, [string, string]> = {
-  differs: ['元の画像と違って見えるところがあります', '線の途切れ、色の変化、余計な色、消えた線がないか、元の画像と見くらべてください。'],
-  thin: ['とても細い線があります', '線の途切れや色の変化がないか、元の画像と見くらべてください。'],
+  differs: ['元の画像と違って見えるところがあります', '線の途切れ、色の変化、余計な色、消えた線がないか、元の画像と見くらべてください。大きい画像を使うと、直ることがあります。'],
+  thin: ['とても細い線があります', '線の途切れや色の変化がないか、元の画像と見くらべてください。大きい画像を使うと、直ることがあります。'],
   small: ['小さい画像から作った絵です', '細い線や文字が崩れていないか、元の画像と見くらべてください。'],
   rough: ['細かい部分を省いて置き換えた絵です', '消えて困る部分がないか、元の画像と見くらべてください。'],
 };
 
 /** 元の画像と、取り込んだ絵を並べる。絵の上を指すと、両方の同じ所を大きくする */
-const compare = () => {
+export const compare = () => {
   const d = store.doc!;
   const art = s('svg', { viewBox: `0 0 ${d.artW} ${d.artH}`, role: 'img', 'aria-label': '取り込んだ絵' },
     ...d.shapes.map((q) => s('path', { d: pathOf(q.rings), 'fill-rule': q.rule, fill: d.colors.find((c) => c.id === q.color)?.hex ?? '#fff' })));
@@ -116,7 +116,7 @@ const compare = () => {
   const back = () => { for (const p of pics) p.style.transform = ''; };
   for (const f of frames) { f.addEventListener('pointermove', zoom); f.addEventListener('pointerdown', zoom); f.addEventListener('pointerleave', back); }
   const box = h('dialog', { class: 'compare', 'aria-label': '元の画像と見くらべる', onclose: () => box.remove() },
-    h('p', {}, '絵の上を指すと、両方の同じ所が大きくなります。'),
+    h('p', {}, matchMedia('(pointer: coarse)').matches ? '絵を押したまま動かすと、両方の同じ所が大きくなります。' : '絵の上を指すと、両方の同じ所が大きくなります。'),
     h('div', { class: 'pair', style: `--r:${d.artW / d.artH}` }, h('figure', {}, h('figcaption', {}, '元の画像'), frames[0]), h('figure', {}, h('figcaption', {}, '取り込んだ絵'), frames[1])),
     h('div', { class: 'btns' }, d.doubt ? h('button', { type: 'button', class: 'primary', onclick: () => { box.close(); settled(); } }, '見くらべて確かめた') : null,
       h('button', { type: 'button', onclick: () => box.close() }, '閉じる')));

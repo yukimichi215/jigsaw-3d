@@ -192,6 +192,42 @@ const jobs = {
       for (const c of [paper, ink, spot]) assert.ok(got.some((q) => far(q, c) < 24), `${file}：${c} が残っている（${got}）`);
     }
   },
+  async 灰色の細い線と消える線() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    const show = async (name, size, wide, color, type) => {
+      const url = await p.evaluate(([S, W, C, T]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: S, height: S }).getContext('2d');
+        c.scale(S / 1000, S / 1000); c.fillStyle = '#fff'; c.fillRect(0, 0, 1000, 1000); c.strokeStyle = c.fillStyle = '#111111'; c.lineWidth = 7;
+        c.beginPath(); c.arc(500, 480, 260, 0, 7); c.stroke(); c.beginPath(); c.arc(410, 420, 24, 0, 7); c.arc(590, 420, 24, 0, 7); c.fill();
+        c.strokeStyle = C; c.lineWidth = W; c.beginPath();
+        for (const s of [-1, 1]) for (let k = 0; k < 3; k++) { c.moveTo(500 + s * 90, 540 + k * 25); c.lineTo(500 + s * 215, 520 + k * 42); }
+        c.stroke();
+        return c.canvas.toDataURL(`image/${T}`, 0.85);
+      }, [size, wide, color, type]);
+      await p.setInputFiles('#file', { name: `${name}.${type}`, mimeType: `image/${type}`, buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 60000 });
+      await p.waitForTimeout(200);
+      return p.locator('.canvas2d [data-id]').evaluateAll((l) => [...new Set(l.map((e) => e.getAttribute('fill')))]);
+    };
+    // 約0.5mmの灰色と茶色の線は、小さめの画像でも、元の色で残ること
+    let q = 0;
+    for (const [size, color] of [[680, '#aaaaaa'], [750, '#808080'], [850, '#a07850']]) for (const type of ['png', 'jpeg']) {
+      const got = await show(`ひげ${++q}`, size, 3.5, color, type), name = `${size} ${color} ${type}`;
+      assert.equal(got.length, 3, `${name}：色の数 ${got}`);
+      const far = (a, b) => Math.max(...[1, 3, 5].map((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16))));
+      assert.ok(got.some((g) => far(g, color) < 24), `${name}：線の色 ${got}`);
+    }
+    // 0.1mmほどの線は消えることがあるので、必ず知らせる
+    for (const [size, type] of [[2400, 'png'], [2400, 'jpeg'], [800, 'png']]) {
+      await show(`消える${++q}`, size, 0.7, '#111111', type);
+      assert.match(await p.textContent('.notes'), /細い線|違って見える/, `${size} ${type}：知らせ`);
+    }
+    // 知らせを閉じたあとでも、「ファイル」から見くらべられる
+    await p.click('.notes >> text=閉じる');
+    await p.click('.file-btn');
+    await p.click('.file-list >> text=元の画像と見くらべる');
+    await p.waitForSelector('.compare .pic');
+  },
   async 開いた中身とお知らせ() {
     const p = await open({ viewport: { width: 1280, height: 720 } });
     await p.click('text=ねこ');
