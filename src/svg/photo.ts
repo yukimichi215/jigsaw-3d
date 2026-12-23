@@ -331,6 +331,23 @@ const recheck = (label: Int8Array, flat: Uint8Array, lab: Float32Array, mean: RG
   }
 };
 
+/** 濃さがなめらかに変わる所の、色の境目のざらつきをならす。輪郭や線の近くは、ぼかすと消えるので触らない */
+const calm = (label: Int8Array, flat: Uint8Array, soft: Float32Array, mean: RGB[], w: number, h: number) => {
+  const R = 10, near = new Int32Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) for (let x = 0, row = 0; x < w; x++) {
+    row += flat[y * w + x] ? 0 : 1;
+    near[(y + 1) * (w + 1) + x + 1] = near[y * (w + 1) + x + 1] + row;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1), y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1), i = y * w + x;
+    // ざらつきのある写真では、平らな所にも外れた画素が少し混ざる
+    const edge = near[y1 * (w + 1) + x1] - near[y0 * (w + 1) + x1] - near[y1 * (w + 1) + x0] + near[y0 * (w + 1) + x0];
+    if (label[i] < 0 || edge > (x1 - x0) * (y1 - y0) * 0.02) continue;
+    let best = Infinity;
+    mean.forEach((m, j) => { const d = (soft[3 * i] - m[0]) ** 2 + (soft[3 * i + 1] - m[1]) ** 2 + (soft[3 * i + 2] - m[2]) ** 2; if (d < best) { best = d; label[i] = j; } });
+  }
+};
+
 /** 印刷に出ない小さな点を、まわりでいちばん多い色に変える。戻り値は変えた画素の割合 */
 const despeckle = (label: Int8Array, w: number, h: number, min: number): number => {
   const n = w * h, seen = new Uint8Array(n), stack = new Int32Array(n);
@@ -387,7 +404,8 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       if (Math.hypot(p.lab[3 * i] - m[0], p.lab[3 * i + 1] - m[1], p.lab[3 * i + 2] - m[2]) > 0.025) off++;
     }
     const toned = photo || off > even * 0.2;
-    const lost = despeckle(label, w, h, photo ? 150 : 14);
+    if (toned && !photo) calm(label, flat, read(bmp, 5).lab, mean, w, h);
+    const lost = despeckle(label, w, h, photo ? 150 : toned ? 60 : 14);
     if (photo) despeckle(label, w, h, 150);
     const sum = mean.map(() => [0, 0, 0, 0]);
     for (let i = 0; i < n; i++) if (label[i] >= 0 && (photo || flat[i])) { const s = sum[label[i]]; for (let j = 0; j < 3; j++) s[j] += p.rgb[4 * i + j]; s[3]++; }
