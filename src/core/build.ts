@@ -33,6 +33,8 @@ interface Plan {
   lost: Map<number, number>;
   layout: LayoutResult;
   cutArea: number;
+  /** ピースどうしが重なっている面積(mm²) */
+  overlap: number;
   /** 細かすぎて、となりとくっついてしまう部分 */
   crushed: CS;
 }
@@ -45,6 +47,8 @@ const STEP = 0.005;
 /** これより細い部分は、立体にする前に取り除く(mm) */
 const TINY = 0.03;
 
+/** 色どうしの重なりのずれで出る筋は、幅がこの2倍に満たない(mm)。描いた線は、これより太くしてから計算する */
+const HAIR = 0.07;
 /** 色の付いた部分の最小の厚み(mm)。土台と同じ高さや彫り込みの色も、この厚みの色層を持つ */
 const SKIN = 0.6;
 
@@ -94,7 +98,15 @@ export class Engine {
   private sub(a: CS, b: CS) { return this.t(a.subtract(b)); }
   private and(a: CS, b: CS) { return this.t(a.intersect(b)); }
   private grow(a: CS, d: number, join: 'Round' | 'Miter' = 'Round') {
-    return this.t(a.offset(d, join, 2, Math.max(12, Math.min(64, Math.ceil(Math.abs(d) * 16) * 4))));
+    const run = (c: CS) => this.t(c.offset(d, join, 2, Math.max(12, Math.min(64, Math.ceil(Math.abs(d) * 16) * 4))));
+    const out = run(a);
+    // 計算部品は、いちばん端の輪郭の向きで内と外を見分ける。穴やくずが端に触れていると取りちがえ、縮めるはずが空になったり広がったりする。
+    // 結果がおかしいときは、離れた場所に目印の四角を置いて、向きをまちがえないようにしてやり直す
+    if (d < 0 ? !out.isEmpty() && out.area() <= a.area() : out.area() >= a.area()) return out;
+    const b = a.bounds(), far = 50 + Math.abs(d) * 4, x = b.min[0], y0 = b.min[1] - far, y1 = b.max[1] + far, w = 10 + Math.abs(d) * 2;
+    if (!Number.isFinite(x + y0 + y1)) return out;
+    const mark = (y: number) => [x, y - w, x + 2 * w, y - w, x + 2 * w, y + w, x, y + w];
+    return this.cs(this.rings(run(this.cs([...this.rings(a), mark(y0 - w), mark(y1 + w)]))).filter((r) => r[1] > y0 + far / 2 && r[1] < y1 - far / 2));
   }
   /** 計算の誤差や重なりのすき間でできる、目に見えない小さな島と穴を取り除く */
   private tidy(a: CS, min = 0.01) {
@@ -103,12 +115,12 @@ export class Engine {
   }
   private simple(a: CS, e: number) { return this.t(a.simplify(e)); }
 
-  /** 太さが 2r に満たない線を 2r まで太らせる。あとの計算で、くずと一緒に消えてしまわないようにする */
-  private fatten(c: CS, r: number) {
+  /** 太さが 2r に満たない線を、両側へ by ずつ太らせる。あとの計算で、くずと一緒に消えてしまわないようにする */
+  private fatten(c: CS, r: number, by = r) {
     const hair = this.rings(this.sub(c, this.grow(this.simple(this.grow(c, -r, 'Miter'), r * 0.1), r * 1.05, 'Miter')))
       // とがった角の先に残る、ごく短い切れ端は線ではない
       .filter((q) => { const b = bounds([q]); return Math.hypot(b[2] - b[0], b[3] - b[1]) > r * 8; });
-    return hair.length ? this.add(c, this.grow(this.cs(hair), r)) : c;
+    return hair.length ? this.add(c, this.grow(this.cs(hair), by)) : c;
   }
 
   /** 取り込んだ図形や描いた線を、重なりのない輪郭に整える */
@@ -198,7 +210,7 @@ export class Engine {
     const map = (r: Ring) => r.map((v, i) => v * pos.scale + (i % 2 ? pos.oy : pos.ox));
     const list = doc.shapes.map((sh) => { const rings = sh.rings.map(map); return { color: sh.color, rings, box: bounds(rings) }; }).reverse();
     const seen = new Map<number, CS[]>();
-    const above: CS[] = [];
+    const above: CS[] = [], drawn = new Map<number, CS[]>(), half = s.nozzle / 2;
     const total = list.length;
     // 頂点の多い絵ほど、印刷に影響しない範囲（最大0.04mm）で粗くする
     const fine = Math.min(0.04, Math.max(0.015, list.reduce((n, q) => n + q.rings.reduce((k, r) => k + r.length / 2, 0), 0) * 5e-7));
@@ -206,7 +218,11 @@ export class Engine {
     list.forEach((q, i) => {
       if (i % 40 === 0) this.progress('絵の重なりを計算しています', i / total);
       const mark = this.trash.length;
-      const me = this.simple(this.fatten(this.cs(q.rings), 0.05), fine);
+      let me = this.cs(q.rings);
+      // 図形そのものが細いところは、描いた線とみなす
+      const slim = this.sub(me, this.grow(this.simple(this.grow(me, -half * 1.1, 'Miter'), 0.01), half * 1.1 + 0.03, 'Miter'));
+      if (!slim.isEmpty()) me = this.fatten(this.fatten(me, HAIR * 0.6, HAIR), HAIR * 1.1, HAIR * 0.5);
+      me = this.simple(me, fine);
       const hits: number[] = [];
       for (let k = 0; k < i; k++) if (hitBox(list[k].box, q.box)) hits.push(k);
       let vis = me;
@@ -220,22 +236,26 @@ export class Engine {
       const empty = vis.isEmpty();
       if (q.color !== null && !empty) seen.set(q.color, [...(seen.get(q.color) ?? []), vis]);
       above.push(me);
-      const keep = new Set<unknown>([me, empty ? null : vis, all]);
+      let line: CS | null = null;
+      if (q.color !== null && !empty && !slim.isEmpty()) {
+        line = this.and(this.grow(slim, HAIR * 1.5, 'Miter'), vis);
+        drawn.set(q.color, [...(drawn.get(q.color) ?? []), line]);
+      }
+      const keep = new Set<unknown>([me, line, empty ? null : vis, all]);
       this.trash.splice(mark).forEach((o) => { if (keep.has(o)) this.trash.push(o); else o.delete(); });
     });
     const by = seen;
     const out = new Map<number, CS>(), lost = new Map<number, number>();
     const thinParts: { id: number; section: CS }[] = [];
-    const half = s.nozzle / 2;
-    const extra: { id: number; section: CS }[] = [];
+    const extra: { id: number; section: CS; rest?: boolean }[] = [];
     let done = 0;
     for (const [id, list] of by) {
       this.progress('細い線を調べています', done++ / by.size);
       const c = this.tidy(this.union(list));
-      const wide = this.grow(this.simple(this.grow(c, -half * 0.95, 'Miter'), 0.01), half * 0.95, 'Miter');
+      const wide = this.grow(this.simple(this.grow(c, -half * 1.1, 'Miter'), 0.01), half * 1.1, 'Miter');
       const narrow = this.sub(c, this.grow(wide, 0.03, 'Miter'));
       // 色どうしの境目にできる、ごく細いくずは数えない
-      const real = this.grow(this.simple(this.grow(narrow, -0.04, 'Miter'), 0.01), 0.04, 'Miter');
+      const real = this.grow(this.simple(this.grow(narrow, -HAIR, 'Miter'), 0.01), HAIR, 'Miter');
       const a = c.area();
       if (a > 0) lost.set(id, real.area());
       if (!real.isEmpty()) thinParts.push({ id, section: real });
@@ -245,19 +265,25 @@ export class Engine {
     // もとの太さに応じて太らせる量を変える。一律に太らせると、線と線のすき間まで埋まりやすい
     const open = (c: CS, r: number) => this.grow(this.simple(this.grow(c, -r, 'Miter'), 0.01), r + 0.01, 'Miter');
     if (s.thicken) for (const { id, section } of thinParts) {
-      const mid = open(section, half * 0.25), thick = open(section, half * 0.6);
-      extra.push({ id, section: this.simple(this.union([
-        this.grow(this.sub(section, mid), half * 0.8), this.grow(this.sub(this.and(section, mid), thick), half * 0.75), this.grow(this.and(section, thick), half * 0.4),
-      ]), fine) });
+      const line = this.and(section, this.union(drawn.get(id) ?? []));
+      // 描いた線と、線と線の間に細くのぞいた背景とを分ける。背景のほうは、線を太らせて余った場所にだけ広げる
+      for (const [part, rest] of [[line, false], [this.sub(section, line), true]] as const) {
+        if (part.isEmpty()) continue;
+        const mid = open(part, half * 0.25), thick = open(part, half * 0.6);
+        extra.push({ id, rest, section: this.simple(this.union([
+          this.grow(this.sub(part, mid), half * 0.8), this.grow(this.sub(this.and(part, mid), thick), half * 0.75), this.grow(this.and(part, thick), half * 0.4),
+        ]), fine) });
+      }
     }
     const before = new Map(out);
     const raw = this.tidy(this.union([...out.values()]));
-    // 太らせた線を重ねる。線どうしが重なるところは、あとの色を優先する
+    // 太らせた線を重ねる。描いた線を先に、その中では手前の線を先に置く
     if (extra.length) {
       const own = new Map<number, CS>();
       let later = this.empty();
-      for (const e of extra.reverse()) {
-        own.set(e.id, this.sub(e.section, later));
+      for (const e of [...extra.filter((q) => !q.rest), ...extra.filter((q) => q.rest)]) {
+        const mine = this.sub(e.section, later);
+        own.set(e.id, own.has(e.id) ? this.add(own.get(e.id)!, mine) : mine);
         later = this.add(later, e.section);
       }
       done = 0;
@@ -276,12 +302,17 @@ export class Engine {
   /** 細い線が分割線に沿うと、両側に残る幅が狭すぎて印刷できない。そこだけピースの内側へ太らせて、線をつなげる */
   private mendLines(s: Settings, map: Map<number, CS>, pieces: CS[]): Map<number, CS> {
     if (!s.thicken || [...map.values()].reduce((q, c) => q + c.numVert(), 0) > 60000) return map;
-    const inside = this.union(pieces), least = s.nozzle * 0.95, reach = s.gap / 2 + s.nozzle * 0.9;
+    const inside = this.union(pieces), least = s.nozzle * 0.95, reach = s.gap / 2 + s.nozzle * 0.5;
     const open = (c: CS, r: number) => this.grow(this.simple(this.grow(c, -r), 0.004), r);
+    // 分割線の近くだけを調べる。外側の帯は、切り口で線が細く見えないようにするための余白
+    const b = inside.bounds(), sheet = this.cs([[b.min[0] - 1, b.min[1] - 1, b.max[0] + 1, b.min[1] - 1, b.max[0] + 1, b.max[1] + 1, b.min[0] - 1, b.max[1] + 1]]);
+    const rough = this.simple(inside, 0.03), band = this.sub(sheet, this.grow(rough, -1.5, 'Miter')), wide = this.sub(sheet, this.grow(rough, -3, 'Miter'));
+    const part = new Map([...map].map(([id, c]) => [id, this.and(c, wide)]));
     const lines = new Map<number, CS>(), slim = s.gap / 2 + least;
-    for (const [id, c] of map) {
-      const line = this.sub(c, this.grow(this.simple(this.grow(c, -slim, 'Miter'), 0.01), slim + 0.03, 'Miter'));
-      if (!line.isEmpty()) lines.set(id, line);
+    for (const [id, c] of part) {
+      // 太らせたあとの線はノズルの太さほどある。それより細い筋は、色の重なりのずれで出たくずなので広げない
+      const solid = open(c, s.nozzle * 0.35), line = this.sub(solid, this.grow(this.simple(this.grow(solid, -slim, 'Miter'), 0.01), slim + 0.03, 'Miter')), near = this.and(line, band);
+      if (!near.isEmpty()) lines.set(id, near);
     }
     // 近くに印刷できる幅で残っている部分がない線
     const gone = (id: number, m: Map<number, CS>) => {
@@ -290,7 +321,7 @@ export class Engine {
     };
     const out = new Map(map);
     for (const [id, line] of lines) {
-      let left = gone(id, map), add = this.empty();
+      let left = gone(id, part), add = this.empty();
       // 幅が広く残っている側から先に太らせる。それで足りたところは、反対側を太らせない
       for (const w of [0.42, 0.25, 0.1].map((k) => k * s.nozzle)) {
         if (left.isEmpty()) break;
@@ -394,14 +425,16 @@ export class Engine {
     this.progress('ピースに分けています', 0);
     const boardRings = this.rings(board);
     const edge = boardRings.map((r) => thin([...r, r[0], r[1]], 0.08).slice(0, -2));
-    let shrunk: CS[] = [], cutArea = 0, split = 1;
+    let shrunk: CS[] = [], cutArea = 0, split = 1, overlap = 0;
     const outers = (f: CS) => this.rings(f).filter((r) => area(r) > 0);
-    // 分割線が重なった場合や、くびれてちぎれたピースがある場合は、利用者に頼まず自動でやり直す
-    for (let k = 0; k < 8 && (Math.abs(cutArea - 1) > 0.002 || split); k++) {
+    // 分割線が重なってピースどうしが重なる場合や、くびれてちぎれたピースがある場合は、利用者に頼まず自動でやり直す
+    for (let k = 0; k < 8 && (Math.abs(cutArea - 1) > 0.002 || split || overlap > 0.05); k++) {
       const cells = makeCells(W, H, edge, {
         layout: s.layout, tab: s.tab, count: s.count, seed: s.seed + k * 7919, tabSize: s.tabSize, jitter: s.jitter, gap: s.gap,
       });
       const frags = this.fragments(cells, board, s);
+      // 面積の合計だけでは、重なりと欠けが打ち消し合って見逃す。重なりは直接調べる
+      overlap = frags.reduce((q, f) => q + f.area(), 0) - this.union(frags).area();
       cutArea = frags.reduce((q, f) => q + f.area(), 0) / board.area();
       shrunk = frags.map((f) => this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY)).filter((f) => f.area() > 1);
       split = shrunk.filter((f) => outers(f).length > 1).length;
@@ -442,7 +475,7 @@ export class Engine {
       board: boardRings, pieces: pieces.map((p) => this.rings(p)), ...pos, width: W, height: H,
     };
     this.kept = this.sweep(new Set<unknown>([board, crushed, ...pieces, ...tiers.flatMap((t) => [t.section, ...t.colors.map((c) => c.section)])]));
-    this.plan = { board, pieces, tiers, lost, layout, cutArea, crushed };
+    this.plan = { board, pieces, tiers, lost, layout, cutArea, overlap, crushed };
     this.planKey = key;
     return this.plan;
   }
@@ -530,30 +563,54 @@ export class Engine {
   private getCuts(doc: Doc, plan: Plan): PieceCut[] {
     if (this.cuts) return this.cuts;
     const n = plan.pieces.length, all = plan.pieces.map((_, i) => i), boxes = plan.pieces.map(box);
-    const local = plan.tiers.map((t) => ({ section: new Array<CS>(n), colors: t.colors.map(() => new Array<CS>(n)) }));
-    plan.tiers.forEach((t, k) => {
-      if (k) this.distribute(t.section, boxes, all, (i, c) => { local[k].section[i] = c; });
-      if (t.colors.length > 1) t.colors.forEach((q, j) => this.distribute(q.section, boxes, all, (i, c) => { local[k].colors[j][i] = c; }));
-    });
+    const local = plan.tiers.map((t) => t.colors.map((q) => {
+      const list = new Array<CS>(n);
+      this.distribute(q.section, boxes, all, (i, c) => { list[i] = c; });
+      return list;
+    }));
     this.cuts = plan.pieces.map((p, i) => {
       this.progress('立体を作っています', i / n);
       const start = this.trash.length;
-      const cut = this.cutPiece(doc, plan, p, i, local.map((l) => ({ section: l.section[i], colors: l.colors.map((q) => q[i]) })));
+      const cut = this.cutPiece(doc, plan, p, i, local.map((l) => l.map((q) => q[i])));
       for (const o of this.trash.splice(start)) o.delete();
       return cut;
     });
     return this.cuts;
   }
 
-  private cutPiece(doc: Doc, plan: Plan, p: CS, index: number, local: { section: CS; colors: CS[] }[]): PieceCut {
+  /**
+   * ピースの中を、どの色も印刷できる幅を持つように分け直す。
+   * 先に、色ごとに十分な幅のある部分を確保する。残った細い切れ端だけを、となりの色に渡す。
+   * こうすると、幅の足りている線が、まわりの都合で別の色や高さに変わることがない
+   */
+  private settle(p: CS, local: CS[][], r: number): CS[][] {
+    const out = local.map((l) => l.map((c) => {
+      const mine = this.and(p, c);
+      return mine.isEmpty() ? mine : this.and(this.grow(this.simple(this.grow(mine, -r, 'Miter'), 0.003), r + 0.003, 'Miter'), mine);
+    }));
+    let left = this.sub(p, this.union(out.flat()));
+    for (let pass = 0; pass < 2 && left.area() > 0.001; pass++) for (let k = out.length - 1; k >= 0; k--) for (let j = 0; j < out[k].length; j++) {
+      if (out[k][j].isEmpty() || left.isEmpty()) continue;
+      const more = this.and(left, this.grow(out[k][j], r * 2.2, 'Miter'));
+      if (more.isEmpty()) continue;
+      out[k][j] = this.union([out[k][j], this.and(this.grow(more, 0.004, 'Miter'), p)]);
+      left = this.sub(left, more);
+    }
+    return out;
+  }
+
+  private cutPiece(doc: Doc, plan: Plan, p: CS, index: number, local: CS[][]): PieceCut {
     const s = doc.settings, H = plan.layout.height, { tiers } = plan;
     const r = s.nozzle * 0.475;
+    const areas = this.settle(p, local, r);
+    const above: CS[] = [];
+    for (let k = tiers.length - 1, sum = this.empty(); k > 0; k--) above[k] = sum = this.union([sum, ...areas[k]]);
     // ピースごとに段の形を整える。ふちに残る細い溝は埋め、細い盛り上がりは低いほうへ落とす
     const level: CS[] = [p];
     for (let k = 1; k < tiers.length; k++) {
       const prev = level[k - 1];
-      const low = this.simple(this.grow(this.simple(this.grow(this.sub(prev, local[k].section), -r), 0.004), r * 1.03), 0.004);
-      let c = low.isEmpty() ? this.grow(prev, -STEP) : this.grow(this.simple(this.grow(this.sub(prev, low), -r), STEP * 0.2), r - STEP);
+      const low = this.simple(this.grow(this.simple(this.grow(this.sub(p, above[k]), -r * 0.9), 0.004), r * 0.93), 0.004);
+      let c = low.isEmpty() ? this.grow(p, -STEP * k) : this.grow(this.simple(this.grow(this.sub(p, low), -r * 0.9), STEP * 0.2), r * 0.9 - STEP * k);
       // 下の段のふちに触れていると面がつぶれるので、必ず内側に離す
       if (this.sub(c, this.grow(prev, -STEP * 0.4, 'Miter')).area() > 1e-9) c = this.clean(this.and(c, this.grow(prev, -STEP)), TINY, STEP);
       if (c.area() < 0.1) break;
@@ -569,10 +626,11 @@ export class Engine {
       const t = tiers[k];
       t.colors.forEach((q, j) => {
         let mine = rest;
-        if (j < t.colors.length - 1) { mine = this.and(rest, local[k].colors[j]); rest = this.sub(rest, mine); }
+        if (j < t.colors.length - 1) { mine = this.and(rest, areas[k][j]); rest = this.sub(rest, mine); }
         if (q.id === -1) return;
-        const x = this.clean(this.simple(mine, 0.002));
-        if (x.area() > 0.02) caps.push({ color: q.id, c: this.simple(x, 0.002), z0: t.top > s.base + 1e-6 ? s.base : t.top - SKIN, z1: t.top });
+        // 0.3mm角ほどに満たない点は、印刷に出ないので置かない
+        const x = this.tidy(this.clean(this.simple(mine, 0.002)), 0.08);
+        if (!x.isEmpty()) caps.push({ color: q.id, c: this.simple(x, 0.002), z0: t.top > s.base + 1e-6 ? s.base : t.top - SKIN, z1: t.top });
       });
     });
 
@@ -702,16 +760,18 @@ export class Engine {
     for (const [id, c] of before) {
       const left = this.cs(cuts.flatMap((q) => q.parts.filter((p) => p.color === id).flatMap((p) => p.slabs[0].loops)).map((r) => r.map((v, i) => (i % 2 ? H - v : v))));
       // 細い線や点は少しの途切れでも目につくので細かく調べる。広い形は、ふちがわずかに削れるだけなら数えない
-      const near = this.grow(this.simple(left, 0.01), gap / 2 + nozzle * 1.2), far = this.grow(near, nozzle * 0.7);
-      for (const r of this.rings(this.grow(this.simple(this.grow(this.sub(this.and(c, inside), near), -0.02, 'Miter'), 0.005), 0.02, 'Miter'))) {
+      const near = this.grow(this.simple(left, 0.01), gap / 2 + nozzle), far = this.grow(near, nozzle * 0.7);
+      const solid = this.grow(this.simple(this.grow(c, -HAIR, 'Miter'), 0.005), HAIR, 'Miter');
+      const lost = this.grow(this.simple(this.grow(this.sub(this.and(solid, inside), near), -0.02, 'Miter'), 0.005), 0.02, 'Miter');
+      if (lost.isEmpty()) continue;
+      const own = this.simple(this.union(doc.shapes.filter((q) => q.color === id).map((q) => this.cs(q.rings.map((o) => o.map((v, i) => v * scale + (i % 2 ? oy : ox)))))), 0.02);
+      const deep = this.sub(lost, far), slim = this.sub(lost, this.grow(this.simple(this.grow(own, -nozzle * 1.25), 0.01), nozzle * 1.25 + 0.03));
+      for (const r of this.rings(lost)) {
         const b = bounds([r]), a = Math.abs(area(r)), long = Math.hypot(b[2] - b[0], b[3] - b[1]);
-        if (a < 0.03 && long < 0.5) continue;
-        if (a < long * 0.12 || this.sub(this.cs([r]), far).area() < 0.3) {
-          // もとの図形そのものが細いときだけ数える。形の重なりのずれから細くのぞいた部分は、描いた線ではない
-          const src = doc.shapes.filter((q) => q.color === id).map((q) => q.rings.map((o) => o.map((v, i) => v * scale + (i % 2 ? oy : ox)))).filter((o) => hitBox(bounds(o), b, 0.1));
-          const own = this.union(src.map((o) => this.cs(o))), wide = this.grow(this.grow(own, -nozzle * 1.25), nozzle * 1.25 + 0.03);
-          if (this.sub(this.cs([r]), wide).area() < a * 0.5) continue;
-        }
+        if (a < 0.03 && long < 0.3) continue;
+        const me = this.cs([r]);
+        // もとの図形そのものが細いときだけ数える。形の重なりのずれから細くのぞいた部分は、描いた線ではない
+        if ((a < long * 0.12 || this.and(me, deep).area() < 0.3) && this.and(me, slim).area() < a * 0.5) continue;
         out.push(r);
       }
     }
@@ -727,7 +787,7 @@ export class Engine {
       const broken = solid.audits.flatMap((a, i) => (a.open || a.flat || a.empty || a.shells !== 1 ? [i] : []));
       if (broken.length) add('bad', '立体に破れがあります', '「形と分け方」に戻って「ちがう分け方にする」を押すか、ピースの数を減らしてください。', broken.filter((i) => i < solid.pieces.length));
       else add('ok', '立体に穴や破れはありません', `書き出すデータを読み直し、${solid.pieces.length}ピース${solid.tray ? 'とトレイ' : ''}がそれぞれ1つの閉じた形で、すべての辺がちょうど2枚の面でつながっていることを確かめました。`);
-      if (Math.abs(plan.cutArea - 1) > 0.002) add('bad', 'ピースに欠けや重なりがあります', '「形と分け方」に戻って「ちがう分け方にする」を押してください。');
+      if (Math.abs(plan.cutArea - 1) > 0.002 || plan.overlap > 0.05) add('bad', 'ピースに欠けや重なりがあります', '「形と分け方」に戻って「ちがう分け方にする」を押してください。');
       if (s.tab === 'wave') add('warn', 'ピースどうしは引っかかりません', '「なみ」のつなぎ目は、横に引くと外れます。並べて遊ぶ、またはトレイに入れて使う形です。持ち上げても外れにくくするには「まる」か「かくかく」を選んでください。');
       const dims = plan.layout.pieces.map((p) => { const b = bounds(p); return Math.min(b[2] - b[0], b[3] - b[1]); });
       const minPiece = Math.min(...dims);
@@ -755,7 +815,7 @@ export class Engine {
 
       const gone = s.thicken ? this.vanished(doc, plan) : this.empty();
       const cut = plan.pieces.flatMap((p, i) => (!smash.includes(i) && hitBox(box(p), box(gone)) && this.and(p, gone).area() > 0.02 ? [i] : []));
-      if (cut.length) add('warn', `細かい線や形が途切れるピースが${cut.length}個あります`, '細い線がピースの切れ目と重なるなどして、印刷に出ないところがあります。「形と分け方」で「ちがう分け方にする」を押すか、パズルを大きくしてください。', cut);
+      if (cut.length) add('warn', `細かい線や形が途切れるピースが${cut.length}個あります`, '細い線がピースの切れ目と重なるなどして、消えたり、となりの色に変わったりするところがあります。「形と分け方」で「ちがう分け方にする」を押すか、パズルを大きくしてください。', cut);
 
       const low = plan.tiers[0].top;
       if (low < 1.6) add('warn', `いちばん薄いところが${low.toFixed(1)}mmです`, '反ったり折れたりしやすくなります。土台を厚くするか、彫り込みを浅くしてください。');

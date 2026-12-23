@@ -7,7 +7,7 @@ import { Engine } from '../src/core/build.ts';
 import { autoHeights, BASE, pickColors, respace } from '../src/core/color.ts';
 import { auditStl, stl } from '../src/core/formats.ts';
 import { DEFAULTS, type Doc, type Settings, type Shape } from '../src/core/types.ts';
-import { ellipseRing, strokeRings, dash, area, inRings, ringsDist } from '../src/core/geom.ts';
+import { ellipseRing, strokeRings, dash, area, inRings, ringsDist, bounds } from '../src/core/geom.ts';
 import { flattenPath } from '../src/core/path.ts';
 
 const wasm = await Module({ wasmBinary: await readFile(new URL('../vendor/manifold/manifold.wasm', import.meta.url)) });
@@ -179,6 +179,59 @@ test('元の絵の線や点は、どんなに細くても、残るか、消え�
     }
     assert.ok(!missing || engine.inspect(d).checks.some((c) => /途切れ|つぶれ/.test(c.title)), `${JSON.stringify([art, mm, width])}：${missing}か所が知らせなしに消えた`);
     if (mm < 0.1) assert.ok(caps.length > 50, '細い線が残っている');
+  }
+});
+
+test('色を塗った絵の細い線が、となりの色に変わらない', () => {
+  // 幅600の絵を150mmにする。1単位が0.233mm
+  for (const [mm, count, layout, seed] of [[0.06, 24, 'grid', 2], [0.12, 60, 'random', 3], [0.4, 24, 'grid', 4], [0.42, 24, 'grid', 1], [0.42, 60, 'random', 5]] as const) {
+    const lines = [[150, 200, 350, 200, 350, 360, 150, 360, 150, 200], [130, 201, 250, 100, 370, 201, 130, 201], [20, 60, 60, 30, 100, 60, 180, 60], [225, 360, 225, 280, 275, 280, 275, 360]];
+    const fills: [number, number[]][] = [[1, [0, 0, 600, 0, 600, 420, 0, 420]], [2, [0, 300, 600, 300, 600, 420, 0, 420]], [3, [150, 200, 350, 200, 350, 360, 150, 360]], [4, [130, 201, 250, 100, 370, 201]], [5, ellipseRing(470, 180, 60, 60)]];
+    const shapes: Shape[] = [
+      ...fills.map(([color, r], i): Shape => ({ id: i + 1, color, rule: 'nonzero', rings: [r] })),
+      ...lines.map((l, i): Shape => ({ id: i + 10, color: 6, rule: 'nonzero', rings: strokeRings(l, false, mm / (140 / 600)) })),
+    ];
+    const d: Doc = {
+      name: '家', artW: 600, artH: 420, shapes: engine.normalize(shapes, [0, 0, 600, 420]), settings: { ...DEFAULTS, width: 150, height: 108, count, layout, seed },
+      colors: autoHeights({ shapes, colors: ['#9ad4ee', '#5fae5a', '#f7e3a1', '#b5652f', '#2f7f49', '#111111'].map((hex, i) => ({ id: i + 1, hex, height: 0 })) }, 'dark', 0.2),
+    };
+    const { scale, ox, oy, pieces } = engine.layout(d), made = engine.build(d).pieces;
+    // その場所を上から見たときに、いちばん上にある色
+    const seen = (x: number, y: number) => {
+      let z = -1, color = 0;
+      made.forEach((p, i) => {
+        if (!inRings(pieces[i], x, y)) return;
+        for (const q of p.parts) for (let k = 0; k < q.pos.length; k += 9) {
+          const [ax, ay, az, bx, by, bz, cx, cy, cz] = q.pos.subarray(k, k + 9);
+          if (az !== bz || bz !== cz || az <= z || !inRings([[ax, ay, bx, by, cx, cy]], x, d.settings.height - y)) continue;
+          z = az;
+          color = q.color;
+        }
+      });
+      return color;
+    };
+    let wrong = 0, all = 0;
+    for (const l of lines) for (let i = 0; i + 3 < l.length; i += 2) for (let k = 0.5; k < 12; k++) {
+      const x = (l[i] + (l[i + 2] - l[i]) * k / 12) * scale + ox, y = (l[i + 1] + (l[i + 3] - l[i + 1]) * k / 12) * scale + oy;
+      all++;
+      // 切れ目の近くでは線が少し寄るので、0.4mmまでのずれは認める
+      if (![[0, 0], [0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2], [0.4, 0], [-0.4, 0], [0, 0.4], [0, -0.4]].some(([u, v]) => seen(x + u, y + v) === 6)) wrong++;
+    }
+    assert.ok(wrong <= all * 0.02, `${JSON.stringify([mm, count, layout, seed])}：${all}か所中${wrong}か所で線の色がない`);
+  }
+});
+
+test('となり合うピースが重ならない', () => {
+  const flat = doc();
+  // 1つ目は、以前の版で2つのピースが15mm²ほど重なった分け方
+  const cases = [[80, 702776, 105], ...Array.from({ length: 24 }, (_, i) => [[60, 300, 150][i % 3], i * 7717 + 5, 114])];
+  for (const [count, seed, height] of cases) {
+    const p = engine.layout({ ...flat, settings: { ...flat.settings, layout: 'random', count, seed, height, width: 150, gap: 0.2 } }).pieces;
+    const boxes = p.map((r) => bounds(r));
+    for (let i = 0; i < p.length; i++) for (let j = 0; j < p.length; j++) {
+      if (i === j || boxes[i][0] > boxes[j][2] || boxes[j][0] > boxes[i][2] || boxes[i][1] > boxes[j][3] || boxes[j][1] > boxes[i][3]) continue;
+      for (let k = 0; k < p[i][0].length; k += 2) assert.ok(!inRings(p[j], p[i][0][k], p[i][0][k + 1]), `${count}個、番号${seed}：ピース${i + 1}と${j + 1}が重なっている`);
+    }
   }
 });
 

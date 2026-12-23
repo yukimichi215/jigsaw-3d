@@ -216,6 +216,29 @@ const jobs = {
     for (const b of await p.locator('.options button, .options input, .options select').all()) { const q = await b.boundingBox(); assert.ok(q.x + q.width <= o.x + o.width + 1, '欄からはみ出さない'); }
     await p.screenshot({ path: `${OUT}/m-text.png` });
   },
+  async 色つきイラストの画像() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    const colors = ['#bfe6ff', '#7ccf6a', '#fff2d6', '#d9503f', '#9a6235', '#ffd23c', '#8fd0ff', '#111111'];
+    const url = await p.evaluate((q) => {
+      const c = Object.assign(document.createElement('canvas'), { width: 1000, height: 1000 }).getContext('2d');
+      c.fillStyle = q[0]; c.fillRect(0, 0, 1000, 1000); c.fillStyle = q[1]; c.fillRect(0, 680, 1000, 320);
+      c.strokeStyle = q[7]; c.lineWidth = 8;
+      const box = (f, x, y, w, h) => { c.fillStyle = f; c.fillRect(x, y, w, h); c.strokeRect(x, y, w, h); };
+      box(q[2], 250, 450, 500, 350); box(q[4], 450, 610, 110, 190); box(q[6], 300, 520, 100, 90); box(q[6], 600, 520, 100, 90);
+      c.fillStyle = q[3]; c.beginPath(); c.moveTo(200, 450); c.lineTo(500, 200); c.lineTo(800, 450); c.closePath(); c.fill(); c.stroke();
+      c.fillStyle = q[5]; c.beginPath(); c.arc(850, 140, 70, 0, 7); c.fill(); c.stroke();
+      return c.canvas.toDataURL('image/png');
+    }, colors);
+    await p.setInputFiles('#file', { name: '家.png', mimeType: 'image/png', buffer: Buffer.from(url.split(',')[1], 'base64') });
+    await p.waitForSelector('.canvas2d [data-id]', { timeout: 30000 });
+    const got = await p.locator('.canvas2d [data-id]').evaluateAll((l) => l.map((e) => e.getAttribute('fill')));
+    const far = (a, b) => Math.max(...[1, 3, 5].map((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16))));
+    assert.equal(new Set(got).size, colors.length, `色の数 ${got}`);
+    for (const c of colors) assert.ok(got.some((g) => far(g, c) < 12), `${c} が残っている`);
+    await p.click('#steps button:nth-child(4)');
+    await p.waitForSelector('.verdict', { timeout: 30000 });
+    assert.match(await p.textContent('.verdict'), /このまま印刷できます/);
+  },
   async 中止とやり直し() {
     const p = await open({ viewport: { width: 1280, height: 800 } });
     let s = '';

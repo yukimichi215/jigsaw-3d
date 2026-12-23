@@ -97,7 +97,7 @@ const stepArt = (): Panel => {
     section('絵を選ぶ',
       h('button', { type: 'button', class: 'drop', onclick: pickFile }, icon('file', 30), h('strong', {}, '絵のファイルを選ぶ'), h('span', {}, 'ここにドロップしても開けます')),
       hint('SVG（線や面でできた絵）がいちばんきれいに仕上がります。Illustrator、Inkscape、Canva、Figmaなどから書き出せます。'),
-      hint('写真や画像（PNG、JPEG）は、6色までの絵に置き換えて開きます。色の境目がはっきりしたイラストやロゴ向きです。'),
+      hint('写真は6色、イラストなどの画像（PNG、JPEG）は8色までの絵に置き換えて開きます。色の境目がはっきりしたイラストやロゴ向きです。'),
       hint('ファイルはこのブラウザーの中だけで処理し、外へは送りません。')),
     section('続きから始める', h('button', { type: 'button', onclick: pickFile }, icon('folder'), '作業ファイルを開く'),
       hint('保存しておいた「〜.jigsaw.json」を選びます。')),

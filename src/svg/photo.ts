@@ -5,7 +5,7 @@ import { traceAlpha } from './trace.ts';
 import { ImportError, type Imported, type RawShape } from './import.ts';
 
 /** 色の数の上限と、処理する大きさ（長いほうの画素数）。150mmの板で1画素が約0.1mmになる */
-const COLORS = 6, SIZE = 1400;
+const COLORS = 8, PHOTO_COLORS = 6, SIZE = 1400;
 
 const LINEAR = Float32Array.from({ length: 256 }, (_, i) => (i / 255 <= 0.04045 ? i / 255 / 12.92 : ((i / 255 + 0.055) / 1.055) ** 2.4));
 
@@ -130,8 +130,13 @@ const unmixed = (lab: Float32Array, i: number, mean: RGB[]): number => {
   return best;
 };
 
-/** 代表の色を決める。輪郭のぼけた画素を外して数えるので、中間の色が混ざらない */
-const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean): RGB[] => {
+/**
+ * 代表の色を決める。輪郭のぼけた画素を外して数えるので、中間の色が混ざらない。
+ * 画素の判定は、絵にある色を全部使って行う。先に色をまとめると、消えた色と輪郭線の境目が、無関係な色に見えてしまう。
+ * to は、判定のあとで上限の色数にまとめるときのまとめ先
+ */
+const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean): { mean: RGB[]; to: number[] } => {
+  const limit = photo ? PHOTO_COLORS : COLORS, room = limit + (photo ? 2 : 6);
   const n = w * h, at = (i: number): RGB => [lab[3 * i], lab[3 * i + 1], lab[3 * i + 2]];
   const dist = (i: number, m: RGB) => Math.hypot(lab[3 * i] - m[0], lab[3 * i + 1] - m[1], lab[3 * i + 2] - m[2]);
   const use = photo ? solid : flat;
@@ -141,7 +146,7 @@ const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean)
   for (let i = 0, q = 0; i < n; i++) if (use[i] && q++ % step === 0) pick.push(i);
   if (!pick.length) for (let i = 0; i < n; i += 50) if (solid[i]) pick.push(i);
   let mean: RGB[] = [at(pick[pick.length >> 1])];
-  while (mean.length < COLORS + 2) {
+  while (mean.length < room) {
     let best = -1, bi = 0;
     for (const i of pick) { const q = Math.min(...mean.map((m) => dist(i, m))); if (q > best) { best = q; bi = i; } }
     if (best < 0.05) break;
@@ -163,7 +168,7 @@ const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean)
   };
   for (let r = 0; r < 10; r++) refine();
   // どの代表とも遠い細い線（ぼけていて、上では数えていない）の色を足す
-  if (!photo) for (let r = 0; r < 3 && mean.length < COLORS + 2; r++) {
+  if (!photo) for (let r = 0; r < 3 && mean.length < room; r++) {
     const far: [number, number][] = [];
     for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
       const i = y * w + x;
@@ -179,20 +184,32 @@ const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean)
     mean.push([0, 1, 2].map((j) => top.reduce((s, t) => s + t[j], 0) / top.length) as RGB);
     size.push(far.length / n);
   }
-  // 見分けにくい色どうしと、上限を超えた分をまとめる
-  for (;;) {
-    let bi = -1, bj = -1, bd = Infinity;
-    for (let i = 0; i < mean.length; i++) for (let j = i + 1; j < mean.length; j++) {
-      const d = Math.hypot(mean[i][0] - mean[j][0], mean[i][1] - mean[j][1], mean[i][2] - mean[j][2]);
-      if (d < bd) { bd = d; bi = i; bj = j; }
+  // 見分けにくい色どうしは先にまとめ、上限を超えた分はまとめ先だけを決める
+  const to = mean.map((_, j) => j), live = new Set(to);
+  const join = (enough: (d: number) => boolean) => {
+    for (;;) {
+      let bi = -1, bj = -1, bd = Infinity;
+      for (const i of live) for (const j of live) {
+        if (j <= i) continue;
+        const d = Math.hypot(mean[i][0] - mean[j][0], mean[i][1] - mean[j][1], mean[i][2] - mean[j][2]);
+        if (d < bd) { bd = d; bi = i; bj = j; }
+      }
+      if (bi < 0 || enough(bd)) return;
+      const drop = size[bi] < size[bj] ? bi : bj, keep = drop === bi ? bj : bi;
+      size[keep] += size[drop];
+      live.delete(drop);
+      to.forEach((t, k) => { if (t === drop) to[k] = keep; });
     }
-    if (bi < 0 || (bd > 0.06 && mean.length <= COLORS)) break;
-    const drop = size[bi] < size[bj] ? bi : bj, keep = drop === bi ? bj : bi;
-    size[keep] += size[drop];
-    mean.splice(drop, 1);
-    size.splice(drop, 1);
-  }
-  return mean;
+  };
+  join((d) => d > 0.06);
+  const real = [...live];
+  mean = real.map((j) => mean[j]);
+  size = real.map((j) => size[j]);
+  to.length = 0;
+  live.clear();
+  mean.forEach((_, j) => { to.push(j); live.add(j); });
+  join(() => live.size <= limit);
+  return { mean, to };
 };
 
 /** すべての画素に、代表の色の番号を付ける */
@@ -222,6 +239,16 @@ const classify = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, mean: RGB[], p
   }
   // 残りは細い線。まず、つながった1本が「背景と、ある1色の混ざり」だけで説明できるかを調べる。
   // 説明できる色のうち背景にいちばん近いものが、その線の色（黒い線がぼけて灰色に見えても、黒と判断できる）
+  // 両側の色の中間にある画素は、線ではなく、塗りの境目のにじみ。線なら、明るさか色みが両側のどちらからも同じ向きに外れる
+  const ridge = (i: number) => {
+    const x = i % w, y = (i - x) / w;
+    for (const [u, v] of [[1, 0], [0, 1], [1, 1], [1, -1]]) for (let k = 2; k <= 4; k++) {
+      if (x < k || y < k || x + k >= w || y + k >= h) continue;
+      const a = i - (v * w + u) * k, b = i + (v * w + u) * k;
+      for (let c = 0; c < 3; c++) if ((lab[3 * i + c] - lab[3 * a + c]) * (lab[3 * i + c] - lab[3 * b + c]) > (c ? 0.0012 : 0.004)) return true;
+    }
+    return false;
+  };
   const group = new Int32Array(n), done = new Set<number>();
   const reach = (i: number, p: RGB) => { let r = Infinity; for (const j of sides.get(i)!) r = Math.min(r, unmixed(lab, i, [mean[j], p])); return r; };
   odd.forEach((s, g) => {
@@ -239,6 +266,8 @@ const classify = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, mean: RGB[], p
     }
     const peak = list.reduce((m, i) => Math.max(m, strength[i]), 0), core = list.filter((i) => strength[i] > peak * 0.4);
     const some = core.filter((_, k) => k % Math.ceil(core.length / 400) === 0), bg = mean[sides.get(core[0])![0]];
+    // まわりの色とほとんど変わらない画素の集まりも、輪郭のわずかなむらで、線ではない
+    if (peak < 0.15 || some.filter(ridge).length < some.length * 0.4) { for (const i of list) done.add(i); return; }
     const fit = mean.map((p, j) => ({ j, d: Math.hypot(p[0] - bg[0], p[1] - bg[1], p[2] - bg[2]), ok: some.filter((i) => reach(i, p) < 0.06).length / some.length }))
       .filter((q) => q.ok > 0.93).sort((a, b) => a.d - b.d)[0];
     if (!fit) return;
@@ -266,7 +295,40 @@ const classify = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, mean: RGB[], p
     let best = Infinity;
     mean.forEach((p, j) => { const q = (sides.has(e) ? reach(e, p) : Math.sqrt(dist(e, p))) + 0.25 * Math.sqrt(dist(e, p)); if (q < best) { best = q; out[i] = j; } });
   }
+  recheck(out, flat, lab, mean, w, h);
   return out;
+};
+
+/**
+ * 塗られた所とつながっていない細い部分のうち、その色にはっきり近い画素が1つもないものを見直す。
+ * 線がぼけて混ざった色が、たまたま別の色に似ただけなので、となりの色か、輪郭線に使われるいちばん濃い色に寄せる
+ */
+const recheck = (label: Int8Array, flat: Uint8Array, lab: Float32Array, mean: RGB[], w: number, h: number) => {
+  const n = w * h, seen = new Uint8Array(n), was = label.slice();
+  const dist = (i: number, m: RGB) => Math.hypot(lab[3 * i] - m[0], lab[3 * i + 1] - m[1], lab[3 * i + 2] - m[2]);
+  const ink = mean.reduce((a, m, j) => (m[0] < mean[a][0] ? j : a), 0);
+  for (let s = 0; s < n; s++) {
+    if (seen[s] || flat[s] || was[s] < 0 || was[s] === ink) continue;
+    const c = was[s], list = [s], beside = new Set<number>();
+    let sure = false;
+    seen[s] = 1;
+    for (let k = 0; k < list.length; k++) {
+      const i = list[k], x = i % w;
+      if (flat[i] || dist(i, mean[c]) < 0.09) sure = true;
+      for (let v = -1; v <= 1; v++) for (let u = -1; u <= 1; u++) {
+        const j = i + v * w + u;
+        if (x + u < 0 || x + u >= w || j < 0 || j >= n || was[j] < 0) continue;
+        if (was[j] !== c) beside.add(was[j]);
+        else if (!seen[j]) { seen[j] = 1; list.push(j); }
+      }
+    }
+    if (sure || !beside.size) continue;
+    for (const i of list) {
+      let best = mean[ink][0] < 0.5 ? dist(i, mean[ink]) * 0.6 : Infinity;
+      if (best < Infinity) label[i] = ink;
+      for (const j of beside) { const d = dist(i, mean[j]); if (d < best) { best = d; label[i] = j; } }
+    }
+  }
 };
 
 /** 印刷に出ない小さな点を、まわりでいちばん多い色に変える。戻り値は変えた画素の割合 */
@@ -316,7 +378,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     const photo = even < some * 0.7;
     // 写真は、細かなざらつきを先にならす
     if (photo) p = read(bmp, 3);
-    const mean = palette(p, flat, photo), label = classify(p, flat, mean, photo);
+    const { mean, to } = palette(p, flat, photo), label = classify(p, flat, mean, photo);
     // なめらかに濃さが変わる絵（白黒写真など）は、選んだ色から外れた画素が多い
     let off = 0;
     for (let i = 0; i < n; i++) {
@@ -329,6 +391,8 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     if (photo) despeckle(label, w, h, 150);
     const sum = mean.map(() => [0, 0, 0, 0]);
     for (let i = 0; i < n; i++) if (label[i] >= 0 && (photo || flat[i])) { const s = sum[label[i]]; for (let j = 0; j < 3; j++) s[j] += p.rgb[4 * i + j]; s[3]++; }
+    // 色は、まとめ先の色そのものを使う。混ぜると、どちらでもない色になる
+    for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = to[label[i]];
     const count = mean.map(() => 0);
     for (const l of label) if (l >= 0) count[l]++;
     const rgb = (j: number): RGB => (sum[j][3] ? [sum[j][0] / sum[j][3], sum[j][1] / sum[j][3], sum[j][2] / sum[j][3]] : fromLab(mean[j]));
