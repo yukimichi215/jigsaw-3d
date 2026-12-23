@@ -510,6 +510,70 @@ const dust = (label: Int8Array, w: number, h: number, colors: number) => {
   });
 };
 
+/** 図形を、元の画像と同じ大きさに描いてみる */
+const paint = (shapes: RawShape[], w: number, h: number): Uint8ClampedArray => {
+  const c = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d', { willReadFrequently: true })!;
+  for (const q of shapes) {
+    c.beginPath();
+    for (const r of q.rings) {
+      for (let i = 0; i < r.length; i += 2) if (i) c.lineTo(r[i], r[i + 1]); else c.moveTo(r[i], r[i + 1]);
+      c.closePath();
+    }
+    c.fillStyle = q.hex;
+    c.fill(q.rule);
+  }
+  return c.getImageData(0, 0, w, h).data;
+};
+
+/** 消えた線とみなす、ひと続きの長さと、合わせた長さ（画素の数）。できあがりで約0.6mmと約2mm */
+const GAP = 6, GAPS = 20;
+/**
+ * 元の画像にある細い線が、できあがりの図形から消えているところがあるか。
+ * 取り込んだあとの色分けだけを見ると、先に消えた線は、はじめからなかったことになる。元の画像の側から線を探して比べる
+ */
+const missed = (rgb: Uint8ClampedArray, made: Uint8ClampedArray, w: number, h: number): boolean => {
+  const n = w * h, lost = new Uint8Array(n), R = 3;
+  // 近くのできあがりに、両側の色 a、b のどちらからも線の色 o のほうへ寄った画素があるか
+  const kept = (i: number, o: number, a: number, b: number, p: number, q: number) => {
+    for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) {
+      const m = 4 * (i + v * w + u);
+      let s = 0, t = 0;
+      for (let c = 0; c < 3; c++) { s += (made[m + c] - rgb[a + c]) * (rgb[o + c] - rgb[a + c]); t += (made[m + c] - rgb[b + c]) * (rgb[o + c] - rgb[b + c]); }
+      if (s > p * 0.3 && t > q * 0.3) return true;
+    }
+    return false;
+  };
+  for (let y = R; y < h - R; y++) for (let x = R; x < w - R; x++) {
+    const i = y * w + x;
+    for (const d of [1, w, w + 1, w - 1]) {
+      const a = 4 * (i - R * d), b = 4 * (i + R * d), o = 4 * i;
+      let p = 0, q = 0, e = 0;
+      for (let c = 0; c < 3; c++) { const s = rgb[o + c] - rgb[a + c], t = rgb[o + c] - rgb[b + c]; p += s * s; q += t * t; e += s * t; }
+      // 両側のどちらから見ても、同じ向きに色がちがう所が、細い線。塗りの境目のにじみは、両側の間の色なので向きが逆になる
+      if (Math.min(p, q) < FAINT_LINE ** 2 || e < Math.sqrt(p * q) * 0.6) continue;
+      if (!kept(i, o, a, b, p, q)) lost[i] = 1;
+      break;
+    }
+  }
+  let sum = 0;
+  for (let s = 0; s < n; s++) {
+    if (!lost[s]) continue;
+    const list = [s];
+    lost[s] = 0;
+    let x0 = w, x1 = 0, y0 = h, y1 = 0;
+    for (let q = 0; q < list.length; q++) {
+      const i = list[q], x = i % w, y = (i - x) / w;
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      for (const d of [-1, 1, -w, w, w + 1, w - 1, 1 - w, -1 - w]) if (lost[i + d]) { lost[i + d] = 0; list.push(i + d); }
+    }
+    const long = Math.hypot(x1 - x0, y1 - y0);
+    if (long >= GAP) sum += long;
+  }
+  return sum >= GAPS;
+};
+/** 線とみなす色の差（0〜441）。JPEGの乱れより大きく、目で見てわかる差 */
+const FAINT_LINE = 45;
+
 /** 写真や画像を、数色の図形に置き換える */
 export const importPhoto = async (file: Blob): Promise<Imported> => {
   const bmp = await createImageBitmap(file).catch(() => {
@@ -526,7 +590,10 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     if (some < n * 0.002) throw new ImportError('絵が入っていない画像です。別の画像を選んでください。');
     const flat = flatPixels(p), frame: Imported['frame'] = [0, 0, w, h];
     const line = lineArt(p, flat, w / bmp.width);
-    if (line && line !== 'spots') return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。', ...(line.odd ? ['線のほかの色は、読み取っていません。必要なら、次の画面で塗ってください。'] : []), ...small], ...(line.odd ? { doubt: 'differs' } : !line.clean ? { doubt: 'rough' } : small.length ? { doubt: 'small' } : {}) };
+    if (line && line !== 'spots') {
+      const gone = missed(p.rgb, paint(line.shapes, w, h), w, h);
+      return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。', ...(line.odd ? ['線のほかの色は、読み取っていません。必要なら、次の画面で塗ってください。'] : gone ? ['消えた線や、途切れた線があります。絵で確かめてください。'] : []), ...small], ...(line.odd ? { doubt: 'differs' } : !line.clean ? { doubt: 'rough' } : gone ? { doubt: 'thin' } : small.length ? { doubt: 'small' } : {}) };
+    }
     for (const f of flat) even += f;
     const photo = even < some * 0.7;
     // 写真は、細かなざらつきを先にならす
@@ -587,7 +654,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     const count = mean.map(() => 0);
     for (const l of label) if (l >= 0) count[l]++;
     const rgb = (j: number): RGB => (exact ? exact[j] : sum[j][3] ? [sum[j][0] / sum[j][3], sum[j][1] / sum[j][3], sum[j][2] / sum[j][3]] : fromLab(mean[j]));
-    const shown = mean.map((_, j) => rgb(j)), odd = !toned && (differs(label, p.rgb, w, h, k, shown) || faded(label, w, h, shown)), thin = !toned && !odd && hairlines(label, w, h);
+    const shown = mean.map((_, j) => rgb(j)), odd = !toned && (differs(label, p.rgb, w, h, k, shown) || faded(label, w, h, shown)), slim = !toned && !odd && hairlines(label, w, h);
     // 広い色から順に「この色より手前の全部」を重ねるので、色の境目にすき間ができない
     const shapes: RawShape[] = [], alpha = new Float32Array(n);
     const order = mean.map((_, j) => j).filter((j) => count[j] > 0).sort((a, b) => count[b] - count[a]);
@@ -621,6 +688,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       const rings = outline(alpha, w, h);
       if (rings.length) shapes.push({ rings, rule: 'evenodd', hex: toHex(rgb(j)) });
     });
+    const thin = slim || (!toned && !odd && missed(p.rgb, paint(shapes, w, h), w, h));
     const notes = [toned ? `${photo ? '写真として' : '濃さがなめらかに変わる画像なので'}、{色数}色の絵に置き換えました。目や口、文字などの細かい部分は消えることがあります。絵を見て、足りないところは「絵を描く、塗る」で描き足してください。`
       : `画像を{色数}色の絵に置き換えました。${to.some((t, j) => t !== j) ? '色が多いので、似た色はまとめています。' : ''}${odd ? '元の絵と違って見えるところがあります。線の途切れ、余計な色、消えた線がないか、絵で確かめてください。' : slope?.shade ? '色がなめらかに変わる所は、段に分かれています。気になるところがないか、絵で確かめてください。' : thin ? 'とても細い線（15cmのパズルで約0.4mmより細い線）があります。途切れや色の変化がないか、絵で確かめてください。' : lost > 0.004 ? '印刷に出ない小さな点は省きました。消えたところがないか、絵で確かめてください。' : '仕上がりを絵で確かめてください。'}`];
     const doubt = toned ? 'rough' : odd ? 'differs' : slope?.shade ? 'rough' : small.length ? 'small' : thin ? 'thin' : to.some((t, j) => t !== j) ? 'rough' : null;
