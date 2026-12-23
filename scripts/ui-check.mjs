@@ -228,6 +228,44 @@ const jobs = {
     await p.click('.file-list >> text=元の画像と見くらべる');
     await p.waitForSelector('.compare .pic');
   },
+  async 交わる灰色の線() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    const xs = [290, 380, 470, 560, 650, 740], ys = [260, 350, 440, 530, 620, 710];
+    let q = 0;
+    // 網やマス目の灰色の線が、途切れず、黒くならずに残ること
+    for (const [size, wide, color, type] of [[660, 3.6, '#777777', 'png'], [700, 3.6, '#888888', 'jpeg'], [850, 3.2, '#888888', 'png'], [900, 3, '#a0a0a0', 'jpeg']]) {
+      const url = await p.evaluate(([S, W, C, T, xs, ys]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: S, height: S }).getContext('2d');
+        c.scale(S / 1000, S / 1000); c.fillStyle = '#fff'; c.fillRect(0, 0, 1000, 1000); c.strokeStyle = C; c.lineWidth = W;
+        c.beginPath();
+        for (const x of xs) { c.moveTo(x, 170); c.lineTo(x, 800); }
+        for (const y of ys) { c.moveTo(200, y); c.lineTo(830, y); }
+        c.stroke();
+        c.strokeStyle = '#111111'; c.lineWidth = 16; c.strokeRect(200, 170, 630, 630);
+        c.fillStyle = '#e6352b'; c.beginPath(); c.arc(500, 90, 50, 0, 7); c.fill();
+        return c.canvas.toDataURL(`image/${T}`, 0.85);
+      }, [size, wide, color, type, xs, ys]);
+      const name = `網${++q}`;
+      await p.setInputFiles('#file', { name: `${name}.${type}`, mimeType: `image/${type}`, buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 60000 });
+      await p.waitForTimeout(200);
+      const got = await p.evaluate(([xs, ys]) => {
+        const all = [...document.querySelectorAll('.canvas2d [data-id]')], box = all[0].getBoundingClientRect(), out = {};
+        const look = (x, y) => {
+          // 線の太さは画面で1画素ほどなので、まわりも見る
+          const near = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].map(([u, v]) => document.elementsFromPoint(box.x + (x / 1000) * box.width + u, box.y + (y / 1000) * box.height + v).find((e) => e.matches('[data-id]'))?.getAttribute('fill'));
+          const hit = near.find((f) => f && f !== all[0].getAttribute('fill')) ?? 'なし';
+          out[hit] = (out[hit] ?? 0) + 1;
+        };
+        for (const x of xs) for (let y = 185; y < 790; y += 7) look(x, y);
+        for (const y of ys) for (let x = 215; x < 820; x += 7) look(x, y);
+        return { out, colors: new Set(all.map((e) => e.getAttribute('fill'))).size };
+      }, [xs, ys]);
+      const total = Object.values(got.out).reduce((a, b) => a + b, 0), grey = Object.entries(got.out).reduce((a, [f, c]) => a + (Math.abs(parseInt(f.slice(1, 3), 16) - parseInt(color.slice(1, 3), 16)) < 24 ? c : 0), 0);
+      assert.equal(got.colors, 4, `${size} ${type}：色の数 ${JSON.stringify(got)}`);
+      assert.ok(grey > total * 0.99, `${size} ${type}：灰色のまま残った所 ${grey}/${total} ${JSON.stringify(got.out)}`);
+    }
+  },
   async 開いた中身とお知らせ() {
     const p = await open({ viewport: { width: 1280, height: 720 } });
     await p.click('text=ねこ');

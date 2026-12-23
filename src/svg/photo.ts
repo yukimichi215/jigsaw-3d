@@ -622,7 +622,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     // なめらかに濃さが変わる絵（白黒写真など）では、はっきりした境目のない所で色が分かれる。そのときは色を少なめに選び直す
     const slope = photo ? null : smooth(p, flat, mean), toned = photo || slope!.toned;
     if (toned && !photo) mean = palette(p, flat, photo, 0.06, k, TONED_COLORS);
-    let exact: RGB[] | null = null;
+    let exact: RGB[] | null = null, sound: Uint8Array | null = null;
     let label = classify(p, flat, mean, photo);
     if (!toned) {
       const sum = mean.map(() => [0, 0, 0, 0]), all = mean.map(() => 0);
@@ -665,10 +665,20 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     }
     if (!toned && exact) {
       const before = label.slice(), colors = exact.slice();
-      if (redraw(fine, label, exact, p.rgb, w, h, back, raw.w, jpeg)) {
-        // 細かすぎる絵では、引き直すと、かえって合わなくなることがある。そのときは元に戻す
+      sound = redraw(fine, label, exact, p.rgb, w, h, back, raw.w, jpeg);
+      if (sound) {
+        // 細かすぎる絵では、引き直すと、かえって合わなくなることがある。そのときは元に戻す。
+        // ぼかして比べるだけだと、灰色の線を黒い点の並びで表した色分けのほうが合って見えるので、塗りかえた画素を1つずつ比べて、はっきり近くなっていれば残す
         const used = new Set(label), fit = (l: Int8Array, c: RGB[]) => misfit(l, p.rgb, w, h, k, c);
-        if (used.size - (used.has(-1) ? 1 : 0) > COLORS || fit(label, exact) > fit(before, colors) * 1.1 + 150) { label = before; exact = colors; }
+        let was = 0, now = 0;
+        label.forEach((l, i) => {
+          const b = before[i];
+          if (l < 0 || b < 0 || apart(colors[b], exact![l]) < 14) return;
+          const rgb: RGB = [p.rgb[4 * i], p.rgb[4 * i + 1], p.rgb[4 * i + 2]];
+          was += apart(rgb, colors[b]);
+          now += apart(rgb, exact![l]);
+        });
+        if (used.size - (used.has(-1) ? 1 : 0) > COLORS || now > was || (now > was * 0.5 && fit(label, exact) > fit(before, colors) * 1.1 + 150)) { label = before; exact = colors; sound = null; }
       }
       mean = exact.map((c) => toLab(toHex(c)));
     }
@@ -682,7 +692,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     const count = mean.map(() => 0);
     for (const l of label) if (l >= 0) count[l]++;
     const rgb = (j: number): RGB => (exact ? exact[j] : sum[j][3] ? [sum[j][0] / sum[j][3], sum[j][1] / sum[j][3], sum[j][2] / sum[j][3]] : fromLab(mean[j]));
-    const shown = mean.map((_, j) => rgb(j)), odd = !toned && (differs(label, p.rgb, w, h, k, shown) || faded(label, w, h, shown)), slim = !toned && !odd && hairlines(label, w, h);
+    const shown = mean.map((_, j) => rgb(j)), odd = !toned && (differs(label, p.rgb, w, h, k, shown, sound) || faded(label, w, h, shown)), slim = !toned && !odd && hairlines(label, w, h);
     // 広い色から順に「この色より手前の全部」を重ねるので、色の境目にすき間ができない
     const shapes: RawShape[] = [], alpha = new Float32Array(n);
     const order = mean.map((_, j) => j).filter((j) => count[j] > 0).sort((a, b) => count[b] - count[a]);

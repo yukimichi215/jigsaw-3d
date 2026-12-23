@@ -539,9 +539,11 @@ export const misfit = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
  * できあがりの色分けと元の画像を、少し離れて見るようにぼかして比べ、はっきり違う所があるかを調べる。
  * 境目のわずかなずれはぼかすと消え、線の抜けや余計な線、色の取りちがえは残る。
  * 1か所が広く違う場合と、点線のように、小さな違いが絵のあちこちに続く場合の両方を見る。
+ * sound は、本当の色と太さを確かめて引き直した線の所。画素の半分ほどの太さの差しかないので、調べない。
  */
-export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): boolean => {
+export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[], sound?: Uint8Array | null): boolean => {
   const { far, W, H } = blurred(label, rgb, w, h, k, colors), n = W * H;
+  if (sound) for (let i = 0; i < n; i++) if (sound[2 * ((i / W) | 0) * w + 2 * (i % W)]) far[i] = 0;
   return ([[APART, PATCH, Infinity], [CLEAR, PATCH, SCATTER]] as const).some(([apart, one, all]) => {
     const bad = Uint8Array.from(far, (v) => (v > apart * apart ? 1 : 0));
     let most = 0, sum = 0;

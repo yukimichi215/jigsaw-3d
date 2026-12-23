@@ -10,8 +10,10 @@ import type { RGB } from '../core/color.ts';
 export interface Stroke {
   /** 線の本当の色 */
   hex: RGB;
-  /** 芯の画素（元の画像の番号）と、線の両側の色、幅 */
-  core: { i: number; bg: RGB }[];
+  /** 芯の画素（元の画像の番号）と、線の両側の色、線を横切る向き */
+  core: { i: number; bg: RGB; way: readonly [number, number] }[];
+  /** 両側の色の代表。長くつながった線では、ほかの線のすぐわきの画素だけを見ると取りちがえる */
+  bg: RGB;
   width: number;
   /** 細くても、もっと太い濃い線と見くらべて、薄い色の線だと言いきれるか */
   sure: boolean;
@@ -22,17 +24,20 @@ const STEP = 26, EVEN = 0.74, SLIM = 1.6, WIDE = 6.5, LONG = 7;
 /** 同じ色の線とみなす差と、合わせた長さの下限 */
 export const SAME = 30, ENOUGH = 24;
 
+/** 線を横切って調べる4つの向き */
+const WAYS = [[1, 0], [0, 1], [1, 1], [-1, 1]] as const;
+
 const gap = (a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number) => Math.hypot(a[i] - b[j], a[i + 1] - b[j + 1], a[i + 2] - b[j + 2]);
 export const apart = (a: RGB, b: RGB) => gap(a, 0, b, 0);
 
 /** hair は、できあがりで約0.37mmより細い線（長いほうを150mmとして）の長さの合計。色や濃さがあてにならない */
 export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: Stroke[]; hair: number } => {
   let hair = 0;
-  const n = w * h, on = new Uint8Array(n), wide = new Float32Array(n), force = new Float32Array(n), side = new Float32Array(n * 3), R = 6;
+  const n = w * h, on = new Uint8Array(n), wide = new Float32Array(n), force = new Float32Array(n), side = new Float32Array(n * 3), turn = new Uint8Array(n), R = 6;
   for (let y = R + 1; y < h - R - 1; y++) for (let x = R + 1; x < w - R - 1; x++) {
     const i = y * w + x, o = 4 * i;
     let best = Infinity;
-    for (const d of [1, w, w + 1, w - 1]) {
+    for (const [e, d] of [1, w, w + 1, w - 1].entries()) {
       const unit = d === 1 || d === w ? 1 : Math.SQRT2;
       if (gap(rgb, o, rgb, o - 4 * d) < 6 && gap(rgb, o, rgb, o + 4 * d) < 6 && gap(rgb, o, rgb, o - 8 * d) < 6 && gap(rgb, o, rgb, o + 8 * d) < 6) continue;
       for (let s = 2; s * unit <= R; s++) {
@@ -47,7 +52,7 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
           if (t > 1.02) top = false;
           sum += Math.max(0, t);
         }
-        if (top && sum * unit < best) { best = sum * unit; on[i] = 1; wide[i] = best; force[i] = Math.sqrt(l); side.set(bg, 3 * i); }
+        if (top && sum * unit < best) { best = sum * unit; on[i] = 1; wide[i] = best; force[i] = Math.sqrt(l); turn[i] = e; side.set(bg, 3 * i); }
         break;
       }
     }
@@ -69,20 +74,21 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
     if ((width * 150) / Math.max(w, h) < 0.37) hair += Math.hypot(x1 - x0, y1 - y0);
     const pick = byForce.slice(Math.floor(list.length * 0.6), Math.max(1, Math.ceil(list.length * 0.92)));
     const hex = [0, 1, 2].map((c) => pick.reduce((t, i) => t + rgb[4 * i + c], 0) / pick.length) as RGB;
-    seen.push({ hex, width, bg: [0, 1, 2].map((c) => side[3 * list[0] + c]) as RGB });
+    const bg = [0, 1, 2].map((c) => at(list.map((i) => side[3 * i + c]).sort((a, b) => a - b), 0.5)) as RGB;
+    seen.push({ hex, width, bg });
     if (width < SLIM || force[at(byForce, 0.25)] < force[at(byForce, 0.8)] * EVEN) continue;
     out.push({
-      hex, width, sure: width > 2.2, core: list.map((i) => ({ i, bg: [side[3 * i], side[3 * i + 1], side[3 * i + 2]] as RGB })),
+      hex, width, bg, sure: width > 2.2, core: list.map((i) => ({ i, bg: [side[3 * i], side[3 * i + 1], side[3 * i + 2]] as RGB, way: WAYS[turn[i]] })),
     });
   }
   // 濃い線が画素のすき間にまたがると、薄くて太い線に写る。色と幅の積が、もっと濃いほかの線と同じなら、それと同じ線とみる
   const real = out.filter((q) => {
-    const bg = q.core[0].bg, s = q.hex.map((c, j) => c - bg[j]);
+    const bg = q.bg, s = q.hex.map((c, j) => c - bg[j]);
     for (const d of seen) {
       const v = d.hex.map((c, j) => c - bg[j]), l = v[0] ** 2 + v[1] ** 2 + v[2] ** 2, t = (s[0] * v[0] + s[1] * v[1] + s[2] * v[2]) / l;
       if (apart(d.bg, bg) > 24 || t > 0.88 || t < 0.3 || Math.hypot(...s.map((c, j) => c - t * v[j])) > 30) continue;
-      if (d.width < 2.2 && q.width < 2.4 && Math.abs(q.width * t - d.width) < d.width * 0.35) return false;
-      if (d.width > q.width * t * 1.6) q.sure = true;
+      if (d.width < 2.2 && q.width < 2.4 && Math.abs(q.width * t - d.width) < d.width * 0.22) return false;
+      if (d.width > q.width * t * 1.28) q.sure = true;
     }
     return true;
   });
@@ -99,6 +105,9 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
   return { fine, hair: (hair * 150) / Math.max(w, h) };
 };
 
+/** 線の芯から、ちらばった点の残りを探す範囲（元の画素の数） */
+const HUB = 9;
+
 /** 線の色が同じとみなす差。暗い色どうしの差は目に見えにくい */
 const alike = (c: RGB) => (c[0] + c[1] + c[2] < 200 ? 42 : 22);
 
@@ -109,9 +118,11 @@ const washed = (a: RGB, c: RGB) => {
   return Math.abs(light(a) - light(c)) < 18 && p > 10 && p < q + 8 && u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > 0.85 * p * q;
 };
 
-/** 取り込んだ色分けの中で、消えたり別の色になったりした線だけを、本当の色で引き直す。色が足りなければ colors に足す。引き直した線があれば true */
-export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uint8ClampedArray, w: number, h: number, k: number, from: number, jpeg: boolean): boolean => {
+/** 取り込んだ色分けの中で、消えたり別の色になったりした線だけを、本当の色で引き直す。色が足りなければ colors に足す。引き直した線があれば、その範囲に1を入れて返す */
+export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uint8ClampedArray, w: number, h: number, k: number, from: number, jpeg: boolean): Uint8Array | null => {
   let changed = false;
+  const sound = new Uint8Array(w * h);
+  const spots: [number, number, number, number][] = [];
   const mark = new Map<number, RGB>();
   const used = colors.map(() => 0);
   for (const l of label) if (l >= 0) used[l]++;
@@ -123,33 +134,118 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
   for (const q of list) {
     const spot = (i: number): [number, number] => [((i % from) + 0.5) * k - 0.5, (Math.floor(i / from) + 0.5) * k - 0.5];
     // JPEGでは、線のわきに、下地と明るさが同じで色みだけちがう帯が写る。これは線ではない
-    const under = q.core[q.core.length >> 1].bg;
-    if (jpeg && apart(q.hex, under) < 50 && Math.abs(light(q.hex) - light(under)) < 14) continue;
-    let ok = 0;
-    for (const { i } of q.core) { const [x, y] = spot(i), l = label[Math.round(y) * w + Math.round(x)]; if (l >= 0 && apart(colors[l], q.hex) < alike(q.hex)) ok++; }
+    if (jpeg && apart(q.hex, q.bg) < 50 && Math.abs(light(q.hex) - light(q.bg)) < 14) continue;
+    const at = (i: number) => { const [x, y] = spot(i); return label[Math.round(y) * w + Math.round(x)]; };
+    let bad = q.core.filter(({ i }) => { const l = at(i); return l < 0 || apart(colors[l], q.hex) >= alike(q.hex); });
     let mine = near(q.hex, alike(q.hex));
     // JPEGでは、細い線の色みが薄くなる。明るさと色あいが同じで、もっとあざやかな色があれば、それが本当の色
     if (mine < 0 && jpeg) {
       let best = 70;
       colors.forEach((c, j) => { const d = apart(c, q.hex); if (used[j] && d < best && washed(q.hex, c)) { best = d; mine = j; } });
-      if (mine >= 0) { q.hex = colors[mine]; ok = 0; for (const { i } of q.core) { const [x, y] = spot(i); if (label[Math.round(y) * w + Math.round(x)] === mine) ok++; } }
+      if (mine >= 0) { q.hex = colors[mine]; bad = q.core.filter(({ i }) => at(i) !== mine); }
     }
     if (mine >= 0) mark.set(mine, q.hex);
-    if (ok > q.core.length * 0.94) continue;
+    const r = (q.width / 2 + 1.2) * k;
+    // 無事な線でも、わきに別の色がほんの細く残っていることがある
+    if (mine >= 0) for (const { i, bg } of q.core) {
+      const [x, y] = spot(i), back = near(bg, 18);
+      if (back >= 0) spots.push([mine, back, Math.round(y) * w + Math.round(x), Math.round(r + k)]);
+    }
+    let todo = q.core;
+    if (bad.length < q.core.length * 0.06) {
+      // 傷んだ所が少しだけなら、続けて傷んでいる所のまわりだけを直す。網のように長くつながった線では、少しでも目につく
+      const hurt = new Set(bad.map(({ i }) => i)), around = (i: number, set: Set<number>, r: number) => {
+        let c = 0;
+        for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) if (set.has(i + y * from + x)) c++;
+        return c;
+      };
+      const runs = new Set(bad.filter(({ i }) => around(i, hurt, 3) >= 4).map(({ i }) => i));
+      if (!runs.size) continue;
+      todo = q.core.filter(({ i }) => around(i, runs, 2));
+    }
     changed = true;
     if (mine < 0) { mine = colors.length; colors.push(q.hex); used.push(1); mark.set(mine, q.hex); }
-    const r = (q.width / 2 + 1.2) * k;
-    for (const { i, bg } of q.core) {
-      const [cx, cy] = spot(i), back = near(bg, 60), v = q.hex.map((c, j) => c - bg[j]), l = v[0] ** 2 + v[1] ** 2 + v[2] ** 2;
+    const toward = (bg: RGB): [RGB, number] => { const v = q.hex.map((c, j) => c - bg[j]) as RGB; return [v, v[0] ** 2 + v[1] ** 2 + v[2] ** 2]; };
+    const plan: { at: [number, number]; i: number; bg: RGB; back: number; edge: number }[] = [], edges = new Map<number, number>();
+    for (const { i, bg, way } of todo) {
+      const [cx, cy] = spot(i), back = near(bg, 60), [v, l] = toward(bg);
+      // 両側の色が、下地に別の線がかすったような半端な色なら、交点のすぐわき。線そのものの色なら、線に沿って見た所。どちらも芯にすると、線がこぶのように太る
+      if (apart(bg, q.bg) > 18 && (back < 0 || apart(bg, colors[back]) > 18 || apart(bg, q.hex) < STEP)) continue;
+      // 濃さの合計と同じ太さになる所を、線と下地の境目にする。半分の濃さで切ると、画素の並びしだいで太さが変わる
+      if (back >= 0) spots.push([mine, back, Math.round(cy) * w + Math.round(cx), Math.round(HUB * k)]);
+      const across: number[] = [], reach = Math.round(r / Math.hypot(...way));
+      for (let s = -reach; s <= reach; s++) {
+        const x = Math.round(cx) + s * way[0], y = Math.round(cy) + s * way[1];
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const j = 4 * (y * w + x);
+        across.push(Math.min(1, Math.max(0, ((rgb[j] - bg[0]) * v[0] + (rgb[j + 1] - bg[1]) * v[1] + (rgb[j + 2] - bg[2]) * v[2]) / l)));
+      }
+      const size = Math.round(across.reduce((a, b) => a + b, 0));
+      across.sort((a, b) => b - a);
+      const edge = Math.min(0.7, Math.max(0.35, ((across[size - 1] ?? 1) + (across[size] ?? 0)) / 2));
+      plan.push({ at: [cx, cy], i, bg, back, edge });
+      edges.set(i, edge);
+    }
+    for (const { at: [cx, cy], i, bg, back } of plan) {
+      const [v, l] = toward(bg);
+      // 境目の濃さは、となりの芯とならす。1つずつ決めると、線のふちがでこぼこになる
+      let edge = 0, c = 0;
+      for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) { const e = edges.get(i + y * from + x); if (e !== undefined) { edge += e; c++; } }
+      edge /= c;
       for (let y = Math.max(0, Math.ceil(cy - r)); y <= Math.min(h - 1, cy + r); y++) for (let x = Math.max(0, Math.ceil(cx - r)); x <= Math.min(w - 1, cx + r); x++) {
         const j = y * w + x, d = [0, 1, 2].map((c) => rgb[4 * j + c] - bg[c]), t = (d[0] * v[0] + d[1] * v[1] + d[2] * v[2]) / l;
+        sound[j] = 1;
         // 線と下地の混ざりで説明できる画素だけを塗り直す。交わっている別の線には触らない
         if (t > 1.3 || Math.hypot(...d.map((e, c) => e - t * v[c])) > 45) continue;
-        if (t >= 0.5) label[j] = mine;
-        else if (back >= 0 && t < 0.45 && label[j] !== mine) label[j] = back;
+        if (t >= edge) label[j] = mine;
+        else if (back >= 0 && label[j] !== mine) label[j] = back;
       }
     }
-  }  if (!changed) return false;
+  }
+  const moved = new Uint8Array(w * h);
+  const tidy = (into: number[]) => {
+    // 線が何本も集まる所は芯が読めず、前の色分けのちらばった点が残る。まわりに本物の画素が1つもない色は、線か下地に直す
+    const wrong: [number, number][] = [], seen = new Uint8Array(w * h), side = Math.ceil(1.25 * k), hub = Math.round(HUB * k);
+    for (const [m, b, i, far] of spots) {
+      const mine = into[m], back = into[b];
+      const cx = i % w, cy = (i - cx) / w;
+      for (let y = Math.max(side, cy - far); y <= Math.min(h - 1 - side, cy + far); y++) for (let x = Math.max(side, cx - far); x <= Math.min(w - 1 - side, cx + far); x++) {
+        const j = y * w + x, l = label[j];
+        if (seen[j] || l < 0 || (l === mine && !moved[j]) || (l === back && far < hub)) continue;
+        seen[j] = 1;
+        const off = (i: number, c: number) => gap(rgb, 4 * i, colors[c], 0);
+        if (l === mine) {
+          // にじみの色ごと線にまとめた画素のうち、下地に近いものは下地に戻す。そのままだと線のふちがでこぼこになる
+          if (off(j, mine) > off(j, back) * 0.7) wrong.push([j, back]);
+          continue;
+        }
+        if (l === back) {
+          // 引き直した線のまわりでは、下地にされていても、線の色にずっと近ければ線
+          if (off(j, mine) < off(j, back) * 0.5) wrong.push([j, mine]);
+          continue;
+        }
+        let real = false;
+        for (let v = -side; v <= side && !real; v++) for (let u = -side; u <= side; u++) {
+          const e = j + v * w + u;
+          if (label[e] === l && off(e, l) < Math.min(off(e, mine), off(e, back))) { real = true; break; }
+        }
+        if (!real) wrong.push([j, off(j, mine) < off(j, back) ? mine : back]);
+      }
+    }
+    // にじみの残りとして線の色にまとめたのに、その線から離れている画素は、となりの色のうち近いほうにする
+    for (let j = 2 * w; j < w * (h - 2); j++) {
+      if (!moved[j] || seen[j]) continue;
+      let to = -1, best = Infinity;
+      for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) {
+        const e = j + y * w + x, d = moved[e] || label[e] < 0 ? Infinity : gap(rgb, 4 * j, colors[label[e]], 0);
+        if (d < best) { best = d; to = label[e]; }
+      }
+      if (to >= 0) wrong.push([j, to]);
+    }
+    for (const [j, l] of wrong) label[j] = l;
+    return wrong.length > 0;
+  };
+  if (!changed) return tidy(colors.map((_, j) => j)) ? sound : null;
   // 別の色の線が混ざっていた色は、にごっている。線を分けたあとの、太い所の画素だけで色を決め直す
   const thick = colors.map(() => [[], [], []] as number[][]);
   for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
@@ -173,6 +269,8 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
       if (u > 0.3 && u < 1.1 && off < Math.min(26, best)) { best = off; into[j] = q; }
     });
   });
+  // 線のにじみの残りとしてまとめた色
+  const rest = into.map((q, j) => (q === j ? 0 : 1));
   // 決め直したら同じ色になったものを、1つにまとめる
   colors.forEach((c, j) => {
     if (into[j] !== j) return;
@@ -180,6 +278,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
     if (q >= 0) into[j] = q;
   });
   for (let r = 0; r < 3; r++) into.forEach((q, j) => { into[j] = into[q]; });
-  for (let i = 0; i < label.length; i++) if (label[i] >= 0) label[i] = into[label[i]];
-  return true;
+  for (let i = 0; i < label.length; i++) if (label[i] >= 0 && into[label[i]] !== label[i]) { moved[i] = rest[label[i]]; label[i] = into[label[i]]; }
+  tidy(into);
+  return sound;
 };
