@@ -61,13 +61,21 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
   const out: Stroke[] = [], seen: { hex: RGB; width: number; bg: RGB }[] = [], at = (list: number[], q: number) => list[Math.min(list.length - 1, Math.floor(list.length * q))];
   for (let s = 0; s < n; s++) {
     if (!on[s]) continue;
-    const list = [s];
+    const list = [s], sum = [0, 0, 0];
     on[s] = 0;
+    // 交点の色のにじみを通じて、赤い線と灰色の線が1本につながらないよう、下地から見た色の向きがそろう画素だけを集める
+    const akin = (j: number) => {
+      const v = [0, 1, 2].map((c) => rgb[4 * j + c] - side[3 * j + c]), dot = v[0] * sum[0] + v[1] * sum[1] + v[2] * sum[2];
+      if (dot < 0.955 * Math.hypot(...v) * Math.hypot(...sum)) return false;
+      v.forEach((e, c) => { sum[c] += e; });
+      return true;
+    };
+    akin(s);
     let x0 = w, x1 = 0, y0 = h, y1 = 0;
     for (let q = 0; q < list.length; q++) {
       const i = list[q], x = i % w, y = (i - x) / w;
       x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-      for (const d of [-1, 1, -w, w, w + 1, w - 1, 1 - w, -1 - w]) if (on[i + d] && gap(rgb, 4 * i, rgb, 4 * (i + d)) < 50) { on[i + d] = 0; list.push(i + d); }
+      for (const d of [-1, 1, -w, w, w + 1, w - 1, 1 - w, -1 - w]) if (on[i + d] && gap(rgb, 4 * i, rgb, 4 * (i + d)) < 50 && akin(i + d)) { on[i + d] = 0; list.push(i + d); }
     }
     if (Math.hypot(x1 - x0, y1 - y0) < LONG) continue;
     const byForce = [...list].sort((a, b) => force[a] - force[b]), width = at(list.map((i) => wide[i]).sort((a, b) => a - b), 0.5);
@@ -255,7 +263,10 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
   }
   const into = colors.map((_, j) => j);
   colors.forEach((c, j) => {
-    const t = thick[j], m = t[0].length > 40 ? t.map((v) => v.sort((a, b) => a - b)[v.length >> 1]) as RGB : mark.get(j);
+    const t = thick[j], line = mark.get(j);
+    let m = t[0].length > 40 ? t.map((v) => v.sort((a, b) => a - b)[v.length >> 1]) as RGB : line;
+    // 広げた画像では、細い線のまん中が本来より少し濃く写る。元の画素から読んだ色があれば、そちらを使う
+    if (m && line && apart(m, line) < 14) m = line;
     if (m && apart(m, c) < 90) { colors[j] = m; return; }
     // 線の色とほぼ同じで、細い所しか残っていない色は、引き直した線の残り
     if (t[0].length > 40) return;
