@@ -7,7 +7,7 @@ import { quick } from './engine.ts';
 import { nextId, store } from './store.ts';
 
 const cache = new WeakMap<Ring[], string>();
-const pathOf = (rings: Ring[]) => {
+export const pathOf = (rings: Ring[]) => {
   let d = cache.get(rings);
   if (d === undefined) {
     d = rings.map((r) => { let t = ''; for (let i = 0; i < r.length; i += 2) t += `${i ? 'L' : 'M'}${+r[i].toFixed(3)} ${+r[i + 1].toFixed(3)}`; return t + 'Z'; }).join('');

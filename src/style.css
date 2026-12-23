@@ -123,10 +123,10 @@ input[type="checkbox"] { accent-color: var(--go); width: 18px; height: 18px; mar
 input[type="number"], input[type="text"], select { border: 1px solid #8fa09c; border-radius: 6px; padding: 4px 6px; background: #fff; color: var(--ink); }
 .field select, .field input[type="text"] { width: 100%; padding: 8px; }
 .field > .check { display: flex; align-items: center; gap: 9px; font-size: 15px; }
-#panel button { border: 1px solid #8fa09c; border-radius: 8px; background: #fff; padding: 7px 12px; }
-#panel button:hover:not(:disabled) { background: var(--tint); }
-#panel .primary { background: var(--go); border-color: var(--go); color: #fff; font-weight: 700; }
-#panel .primary:hover:not(:disabled) { background: var(--mat-deep); }
+#panel button, .compare button { border: 1px solid #8fa09c; border-radius: 8px; background: #fff; padding: 7px 12px; }
+#panel button:hover:not(:disabled), .compare button:hover { background: var(--tint); }
+#panel .primary, .compare .primary { background: var(--go); border-color: var(--go); color: #fff; font-weight: 700; }
+#panel .primary:hover:not(:disabled), .compare .primary:hover { background: var(--mat-deep); }
 #panel .plain { border: 0; background: none; color: var(--go); padding: 4px 6px; text-decoration: underline; }
 .next { display: block; width: 100%; padding: 12px !important; }
 #panel .foot .save { margin: 0; }
@@ -166,6 +166,15 @@ h4 { font-size: 14px; }
 .notes { background: #fff5da; border-radius: 8px; padding: 10px 14px; margin-bottom: 16px; font-size: 14px; }
 .notes button:not(.plain) { margin-top: 8px; }
 .notes p + p { margin-top: 6px; }
+
+/* 元の画像との見くらべ。横に並ばない幅では縦に並べる */
+.compare { box-sizing: border-box; width: min(1240px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); padding: 18px 20px; border: 0; border-radius: 12px; color: var(--ink); }
+.compare::backdrop { background: #0d2f29b0; }
+.compare .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 10px auto 14px; max-width: calc((100dvh - 200px) * var(--r) * 2 + 16px); }
+.compare figure { margin: 0; } .compare figcaption { font-weight: 700; margin-bottom: 4px; }
+.pic { overflow: hidden; border: 1px solid var(--line); cursor: zoom-in; touch-action: none; } .pic > * { display: block; width: 100%; height: 100%; }
+.compare .btns { justify-content: flex-end; }
+@media (max-width: 640px) { .compare { padding: 14px; } .compare .pair { grid-template-columns: 1fr; gap: 10px; max-width: calc((100dvh - 230px) / 2 * var(--r)); } }
 
 .profile { margin: 4px 0 8px; }
 .profile svg { display: block; width: 100%; height: 84px; background: var(--tint); border-radius: 6px; }

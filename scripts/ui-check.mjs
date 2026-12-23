@@ -158,11 +158,39 @@ const jobs = {
     await show('極細', 1000, 1.8, 0.4, sets[2], 'jpeg', 0.7);
     assert.match(await p.textContent('.notes'), /細い線|違って見える/);
     await p.click('#steps button:nth-child(4)');
-    await p.waitForSelector('text=見くらべて確かめた', { timeout: 60000 });
+    await p.waitForSelector('.check-row >> text=元の画像と見くらべる', { timeout: 60000 });
     assert.doesNotMatch(await p.textContent('.verdict'), /このまま印刷できます/);
     await p.screenshot({ path: `${OUT}/hairline.png` });
+    await p.click('.check-row >> text=元の画像と見くらべる');
+    await p.hover('.compare .pic');
+    await p.screenshot({ path: `${OUT}/compare.png` });
     await p.click('text=見くらべて確かめた');
-    await p.waitForFunction(() => !document.body.textContent.includes('見くらべて確かめた'), null, { timeout: 60000 });
+    await p.waitForFunction(() => !document.querySelector('.compare') && !document.querySelector('.check-row')?.textContent.includes('見くらべ'), null, { timeout: 60000 });
+  },
+  async 少しだけ色の入った線画() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    // 紙の色、線の色、小さな色の点。どれも、白と黒にまとめずに残ること。最後の2つは、本当の白黒の線画と、一部だけ色がなめらかに変わる絵
+    const list = [['首輪', '#ffffff', '#111111', '#e03a3a', 3], ['ほほ', '#ffffff', '#3a2010', '#8fc9f7', 3], ['草', '#fffbe8', '#000000', '#3a8f3f', 3], ['灰色', '#ffffff', '#111111', '#999999', 3], ['紺', '#eef4fa', '#1b2a5c', '#1b2a5c', 2], ['白黒', '#ffffff', '#111111', '#111111', 2], ['球', '#dff3e4', '#111111', null, 0]];
+    for (const [name, paper, ink, spot, want] of list) for (const type of ['png', 'jpeg']) {
+      const url = await p.evaluate(([P, I, C, T]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: 900, height: 900 }).getContext('2d');
+        c.fillStyle = P; c.fillRect(0, 0, 900, 900); c.strokeStyle = I; c.lineWidth = 5;
+        const g = c.createLinearGradient(0, 200, 0, 700); g.addColorStop(0, '#ffd98a'); g.addColorStop(1, '#e8963a');
+        c.beginPath(); c.arc(450, 450, 250, 0, 7); if (!C) { c.fillStyle = g; c.fill(); } c.stroke(); c.strokeRect(80, 760, 740, 60);
+        for (const [x, y] of [[360, 400], [540, 400]]) { c.beginPath(); c.arc(x, y, 30, 0, 7); c.stroke(); }
+        c.fillStyle = C ?? I; c.beginPath(); c.arc(450, 540, 14, 0, 7); c.fill();
+        return c.canvas.toDataURL(`image/${T}`, 0.8);
+      }, [paper, ink, spot, type]);
+      const file = `${name}${type}`;
+      await p.setInputFiles('#file', { name: `${file}.${type}`, mimeType: `image/${type}`, buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForFunction((n) => document.title.startsWith(n), file, { timeout: 60000 });
+      await p.waitForTimeout(200);
+      if (!spot) { assert.match(await p.textContent('.notes'), /なめらかに/, `${file}：知らせ`); continue; }
+      const got = await p.locator('.canvas2d [data-id]').evaluateAll((l) => [...new Set(l.map((e) => e.getAttribute('fill')))]);
+      assert.equal(got.length, want, `${file}：色の数 ${got}`);
+      const far = (a, b) => Math.max(...[1, 3, 5].map((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16))));
+      for (const c of [paper, ink, spot]) assert.ok(got.some((q) => far(q, c) < 24), `${file}：${c} が残っている（${got}）`);
+    }
   },
   async 開いた中身とお知らせ() {
     const p = await open({ viewport: { width: 1280, height: 720 } });

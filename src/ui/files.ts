@@ -31,9 +31,23 @@ const tooHeavy = (r: Imported): boolean => {
 };
 const HEAVY = () => new ImportError('この絵は線が細かすぎて、最後まで計算できません。描画ソフトでPNG画像として書き出し、その画像を選んでください。画像からなら開けます。');
 
+/** 元の画像を、見くらべに足りる大きさに縮めて残す。作業ファイルにも入るので、大きくしすぎない */
+const keepsake = async (f: File): Promise<string | undefined> => {
+  const bmp = await createImageBitmap(f), k = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
+  const c = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) }), g = c.getContext('2d');
+  if (!g) return undefined;
+  g.imageSmoothingQuality = 'high';
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return c.toDataURL('image/jpeg', 0.88);
+};
+const SOURCE = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/;
+
 export const openSvg = async (text: string, name: string) => openArt(await importSvg(text), name);
 
-const openArt = async (r: Imported, name: string) => {
+const openArt = async (r: Imported, name: string, source?: string) => {
   if (tooHeavy(r)) throw HEAVY();
   const ids = new Map<string, number>();
   const [x0, y0, x1, y1] = r.frame;
@@ -62,7 +76,7 @@ const openArt = async (r: Imported, name: string) => {
   colors = autoHeights({ shapes, colors }, 'front', base.layer);
   const prev = store.doc;
   hush();
-  store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) }, ...(r.doubt ? { doubt: r.doubt } : {}) }));
+  store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) }, ...(r.doubt ? { doubt: r.doubt } : {}), ...(source ? { source } : {}) }));
   store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'fill', notes, prev });
   if (!notes.length) announce(name, prev);
 };
@@ -150,8 +164,8 @@ export const parseProject = (text: string): Doc => {
     else st[k] = v;
   }
   if (!(d.settings as Partial<Settings> | undefined)?.ratio) st.ratio = (st.width as number) / (st.height as number);
-  const doubt = (['differs', 'thin', 'small', 'rough'] as const).find((q) => q === d.doubt);
-  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings, ...(doubt ? { doubt } : {}) };
+  const doubt = (['differs', 'thin', 'small', 'rough'] as const).find((q) => q === d.doubt), source = typeof d.source === 'string' && d.source.length < 3e6 && SOURCE.test(d.source) ? d.source : null;
+  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings, ...(doubt ? { doubt } : {}), ...(source ? { source } : {}) };
 };
 
 /** 設定できる範囲 */
@@ -173,7 +187,8 @@ export const openFile = async (f: File) => {
   let text: string;
   if (/\.svgz$/i.test(f.name)) text = await new Response(f.stream().pipeThrough(new DecompressionStream('gzip'))).text().catch(() => { throw new ImportError('このSVGZファイルは壊れているようです。'); });
   else if (/\.(png|jpe?g|gif|webp|bmp|avif|heic)$/i.test(f.name) || f.type.startsWith('image/') && f.type !== 'image/svg+xml') {
-    await openArt(await importPhoto(f), f.name.replace(/\.[^.]+$/, ''));
+    const art = await importPhoto(f);
+    await openArt(art, f.name.replace(/\.[^.]+$/, ''), await keepsake(f));
     return;
   }
   else text = await f.text();

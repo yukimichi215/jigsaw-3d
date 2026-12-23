@@ -1,4 +1,4 @@
-import { lab, toHex, type RGB } from '../core/color.ts';
+import { lab as toLab, toHex, type RGB } from '../core/color.ts';
 import { area, thin } from '../core/geom.ts';
 import type { Ring } from '../core/types.ts';
 import { differs, faded, hairlines, settle } from './settle.ts';
@@ -62,11 +62,22 @@ const flatPixels = ({ w, h, lab, solid }: Pixels): Uint8Array => {
 
 const quantile = (list: number[], q: number) => (list.length ? list.sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * q))] : 0);
 
+/** 値がいくつかの決まった段に分かれていて、途中の値がほとんどないか。影のように少しずつ変わるものは含まない */
+const stepped = (grid: Float32Array): boolean => {
+  const v = [...grid].sort((a, b) => a - b), sets: number[][] = [];
+  v.forEach((x, i) => { if (i && x - v[i - 1] < 0.012) sets.at(-1)!.push(x); else sets.push([x]); });
+  const real = sets.filter((s) => s.length > v.length * 0.02 && s[Math.floor(s.length * 0.95)] - s[Math.floor(s.length * 0.05)] < 0.015);
+  return real.length > 1 && real.reduce((s, r) => s + r.length, 0) > v.length * 0.85;
+};
+
+/** 線画の中の、紙でも線でもない色を「塗ってある」とみなす広さ（画素の数）。できあがりで約0.5平方mm */
+const TINT = 45;
+
 /**
  * 白い紙に黒っぽい線の絵なら、紙と線の2色として読み取る。線画でなければ null。
  * 紙の明るさは場所ごとに求めるので、写真に撮った手描きの絵の影にも強い。
  */
-const lineArt = (p: Pixels, flat: Uint8Array): { shapes: RawShape[] } | null => {
+const lineArt = (p: Pixels, flat: Uint8Array, k: number): { shapes: RawShape[]; odd: boolean; clean: boolean } | 'spots' | null => {
   const { w, h, lab, rgb, solid } = p, n = w * h;
   let some = 0, vivid = 0;
   const light: number[] = [];
@@ -87,6 +98,11 @@ const lineArt = (p: Pixels, flat: Uint8Array): { shapes: RawShape[] } | null => 
     const v = quantile(list, 0.85);
     grid[gy * gw + gx] = v < paper - 0.3 ? paper : v;
   }
+  // 紙の明るさがどこも同じなら、写真に撮ったものではなく、パソコンで描いた絵。紙の色を1つに決めてよい
+  const clean = grid.filter((v) => Math.abs(v - paper) < 0.015).length > grid.length * 0.9;
+  if (clean) grid.fill(paper);
+  // 明るさが2段以上にはっきり分かれているなら、紙の影ではなく、背景に別の色が塗られている
+  else if (stepped(grid)) return 'spots';
   const at = (gx: number, gy: number) => grid[Math.min(gh - 1, Math.max(0, gy)) * gw + Math.min(gw - 1, Math.max(0, gx))];
   const depth = new Float32Array(n), dark: number[] = [];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -99,23 +115,46 @@ const lineArt = (p: Pixels, flat: Uint8Array): { shapes: RawShape[] } | null => 
   const full = quantile(dark, 0.9);
   if (full < 0.3) return null;
   // 広く塗られた中間の濃さがあれば、線画ではなく濃淡のある絵として扱う
+  const deep = quantile(dark, 0.97);
   let mid = 0;
   const ink = [0, 0, 0, 0], sheet = [0, 0, 0, 0];
   for (let i = 0; i < n; i++) {
     const r = depth[i] / full;
     if (flat[i] && r > 0.2 && r < 0.7) mid++;
-    const s = r > 0.85 ? ink : r < 0.1 ? sheet : null;
+    const s = depth[i] >= deep ? ink : r < 0.1 ? sheet : null;
     if (s) { for (let j = 0; j < 3; j++) s[j] += rgb[4 * i + j]; s[3]++; }
   }
   if (mid > n * 0.01) return null;
+  const tone = (s: number[]) => toLab(toHex([0, 1, 2].map((j) => s[j] / s[3]) as RGB));
+  // 紙でも線でもない色が少しでも塗られていれば、線画ではなく色つきの絵として扱う。2色にすると、その色や形がなくなってしまう
+  let odd = false;
+  if (ink[3] && sheet[3]) {
+    const two = [tone(sheet), tone(ink)], far = (i: number, m: RGB) => Math.hypot(lab[3 * i] - m[0], lab[3 * i + 1] - m[1], lab[3 * i + 2] - m[2]);
+    const spot = (test: (i: number) => boolean, d: number) => {
+      const on = Uint8Array.from({ length: n }, (_, i) => (test(i) ? 1 : 0));
+      let c = 0;
+      for (const v of d > 0 ? shrink(on, w, h, d) : on) c += v;
+      return c;
+    };
+    if (clean) {
+      if (spot((i) => !!flat[i] && far(i, two[0]) > 0.035 && far(i, two[1]) > 0.1, Math.round(k) - 1) > TINT) return 'spots';
+      if (spot((i) => unmixed(lab, i, two) > 0.05, 1) > TINT) return 'spots';
+      // ほかの線よりはっきり薄い線。画像の画素が足りないほど細い線は、同じ色でも薄く見えるので、除いて考える
+      if (!hairlines(Int8Array.from(depth, (d) => (d / full > 0.4 ? 1 : 0)), w, h)) {
+        const peak = widest(depth, w, h, Math.ceil(2 * k));
+        if (spot((i) => depth[i] / full > 0.15 && peak[i] / full < 0.72, 1) > TINT * 2) return 'spots';
+      }
+    } else odd = spot((i) => unmixed(lab, i, two) > 0.08, 3) > TINT * 5;
+  }
   const alpha = new Float32Array(n);
   for (let i = 0; i < n; i++) alpha[i] = 0.5 + (depth[i] / full - 0.4) * 1.2;
   const rings = outline(alpha, w, h);
   if (!rings.length) return null;
   const hex = (s: number[]) => toHex([0, 1, 2].map((j) => s[j] / s[3]) as RGB);
-  return { shapes: [
-    { rings: [[0, 0, w, 0, w, h, 0, h]], rule: 'nonzero', hex: paper > 0.93 ? '#ffffff' : hex(sheet) },
-    { rings, rule: 'evenodd', hex: ink[3] && ink[0] + ink[1] + ink[2] > 330 * ink[3] ? hex(ink) : '#111111' },
+  const white = clean ? Math.min(sheet[0], sheet[1], sheet[2]) > 249 * sheet[3] : paper > 0.93, tint = ink[3] ? tone(ink) : [0, 0, 0];
+  return { odd, clean, shapes: [
+    { rings: [[0, 0, w, 0, w, h, 0, h]], rule: 'nonzero', hex: white ? '#ffffff' : hex(sheet) },
+    { rings, rule: 'evenodd', hex: ink[3] && (ink[0] + ink[1] + ink[2] > 330 * ink[3] || (clean && Math.hypot(tint[1], tint[2]) > 0.012)) ? hex(ink) : '#111111' },
   ] };
 };
 
@@ -129,6 +168,22 @@ const shrink = (on: Uint8Array, w: number, h: number, d: number): Uint8Array => 
       let ok = 1;
       for (let q = Math.max(-d, -at); q <= d && at + q < size; q++) if (!a[i + q * step]) { ok = 0; break; }
       out[i] = ok;
+    }
+    a = out;
+  }
+  return a;
+};
+
+/** 画素ごとに、上下左右 d 画素の四角の中でいちばん大きい値 */
+const widest = (v: Float32Array, w: number, h: number, d: number): Float32Array => {
+  let a = v;
+  for (const [step, size] of [[1, w], [w, h]]) {
+    const out = new Float32Array(a.length);
+    for (let i = 0; i < a.length; i++) {
+      const at = step === 1 ? i % w : Math.floor(i / w);
+      let m = -Infinity;
+      for (let q = Math.max(-d, -at); q <= d && at + q < size; q++) m = Math.max(m, a[i + q * step]);
+      out[i] = m;
     }
     a = out;
   }
@@ -152,7 +207,7 @@ const unmixed = (lab: Float32Array, i: number, mean: RGB[]): number => {
  * 画素の判定は、絵にある色を全部使って行い、上限の色数にまとめるのは最後にする（gather）。
  * 先に色をまとめると、消えた色と輪郭線の境目が、無関係な色に見えてしまう。
  */
-const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean, apart: number, k: number, limit: number): RGB[] => {
+const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean, apart: number, k: number, limit: number, sparse = false): RGB[] => {
   const room = limit + (photo ? 2 : 4);
   const n = w * h, at = (i: number): RGB => [lab[3 * i], lab[3 * i + 1], lab[3 * i + 2]];
   const dist = (i: number, m: RGB) => Math.sqrt((lab[3 * i] - m[0]) ** 2 + (lab[3 * i + 1] - m[1]) ** 2 + (lab[3 * i + 2] - m[2]) ** 2);
@@ -180,7 +235,7 @@ const palette = ({ w, h, lab, solid }: Pixels, flat: Uint8Array, photo: boolean,
     }
     mean = mean.map((m, j) => (sum[j][3] ? [sum[j][0] / sum[j][3], sum[j][1] / sum[j][3], sum[j][2] / sum[j][3]] : m));
     size = sum.map((s) => s[3] / pick.length);
-    const keep = size.map((s) => s > (photo ? 0.004 : 0.00006));
+    const keep = size.map((s) => s > (photo ? 0.004 : sparse ? 0.00002 : 0.00006));
     mean = mean.filter((_, j) => keep[j]);
     size = size.filter((_, j) => keep[j]);
   };
@@ -253,18 +308,25 @@ const gather = (mean: RGB[], area: number[], limit: number): number[] => {
   return to;
 };
 
-/** 色が分かれる境目のうち、段差がなく、なめらかにつながっているものの割合。はっきり塗り分けた絵なら、ほぼ0になる */
-const smooth = ({ w, h, lab }: Pixels, flat: Uint8Array, mean: RGB[]): number => {
+/** なめらかに濃さが変わる塗りがあるとみなす、段の境目の広さ（画素の数） */
+const SHADE = 480;
+/**
+ * 色が分かれる境目に、段差がなく、なめらかにつながっているところがあるかを調べる。
+ * toned は、それが境目の大半をしめる絵。shade は、一部にだけ、なめらかに濃さが変わる塗りがある絵
+ */
+const smooth = ({ w, h, lab }: Pixels, flat: Uint8Array, mean: RGB[]): { toned: boolean; shade: boolean } => {
   const gap = 4, near = (i: number) => {
     let k = 0, b = Infinity;
     mean.forEach((m, j) => { const q = Math.hypot(lab[3 * i] - m[0], lab[3 * i + 1] - m[1], lab[3 * i + 2] - m[2]); if (q < b) { b = q; k = j; } });
     return k;
   };
   let soft = 0, all = 0;
+  const own = mean.map(() => [0, 0]), pair = mean.map(() => mean.map(() => 0));
   for (let y = gap; y < h; y += gap) for (let x = gap; x < w; x += gap) {
     const i = y * w + x;
     if (!flat[i]) continue;
     const me = near(i);
+    own[me][0] += Math.hypot(...mean[me].map((v, c) => v - lab[3 * i + c])); own[me][1]++;
     for (const s of [1, w]) {
       const j = i - gap * s, on = i + 3 * gap * s, back = j - 3 * gap * s;
       if (!flat[j]) continue;
@@ -274,10 +336,13 @@ const smooth = ({ w, h, lab }: Pixels, flat: Uint8Array, mean: RGB[]): number =>
       // 黒と紺のような暗い色どうしは、JPEGの乱れだけでも境目があいまいになるので数えない
       if (you === me || (mean[me][0] < 0.4 && mean[you][0] < 0.4)) continue;
       all++;
-      if (Math.hypot(lab[3 * i] - lab[3 * j], lab[3 * i + 1] - lab[3 * j + 1], lab[3 * i + 2] - lab[3 * j + 2]) < 0.02) soft++;
+      if (Math.hypot(lab[3 * i] - lab[3 * j], lab[3 * i + 1] - lab[3 * j + 1], lab[3 * i + 2] - lab[3 * j + 2]) < 0.02) { soft++; pair[me][you]++; }
     }
   }
-  return soft > w * h * 3e-4 ? soft / all : 0;
+  // 濃さがなめらかに変わる塗りを段に分けると、段の中の画素も代表の色から少しずつずれている。
+  // JPEGの乱れでつながって見えるだけの色どうしは、ずれが小さい
+  const uneven = own.map(([a, b]) => a > b * 0.007), shade = pair.reduce((s, l, a) => s + l.reduce((t, v, b) => t + (uneven[a] && uneven[b] ? v : 0), 0), 0);
+  return { toned: soft > w * h * 3e-4 && soft > all * 0.5, shade: shade * gap * gap > SHADE };
 };
 
 /** すべての画素に、代表の色の番号を付ける */
@@ -460,16 +525,16 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     for (const s of p.solid) some += s;
     if (some < n * 0.002) throw new ImportError('絵が入っていない画像です。別の画像を選んでください。');
     const flat = flatPixels(p), frame: Imported['frame'] = [0, 0, w, h];
-    const line = lineArt(p, flat);
-    if (line) return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。', ...small], ...(small.length ? { doubt: 'small' } : {}) };
+    const line = lineArt(p, flat, w / bmp.width);
+    if (line && line !== 'spots') return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。', ...(line.odd ? ['線のほかの色は、読み取っていません。必要なら、次の画面で塗ってください。'] : []), ...small], ...(line.odd ? { doubt: 'differs' } : !line.clean ? { doubt: 'rough' } : small.length ? { doubt: 'small' } : {}) };
     for (const f of flat) even += f;
     const photo = even < some * 0.7;
     // 写真は、細かなざらつきを先にならす
     if (photo) p = read(bmp, 3);
     const k = w / bmp.width;
-    let mean = palette(p, flat, photo, photo ? 0.06 : 0.028, k, photo ? PHOTO_COLORS : COLORS);
+    let mean = palette(p, flat, photo, photo ? 0.06 : 0.028, k, photo ? PHOTO_COLORS : COLORS, line === 'spots');
     // なめらかに濃さが変わる絵（白黒写真など）では、はっきりした境目のない所で色が分かれる。そのときは色を少なめに選び直す
-    const toned = photo || smooth(p, flat, mean) > 0.5;
+    const slope = photo ? null : smooth(p, flat, mean), toned = photo || slope!.toned;
     if (toned && !photo) mean = palette(p, flat, photo, 0.06, k, TONED_COLORS);
     let exact: RGB[] | null = null;
     let label = classify(p, flat, mean, photo);
@@ -481,7 +546,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       const done = settle(label, p.rgb, w, h, k, mean.map((m, j) => (sum[j][3] > all[j] * 0.01 ? sum[j].slice(0, 3).map((v) => v / sum[j][3]) as RGB : fromLab(m))));
       label = done.label;
       exact = done.colors;
-      mean = exact.map((c) => lab(toHex(c)));
+      mean = exact.map((c) => toLab(toHex(c)));
     }
     if (toned && !photo) calm(label, flat, read(bmp, 5).lab, mean, w, h);
     const lost = despeckle(label, w, h, photo ? 150 : toned ? 60 : Math.round(Math.min(60, 8 * k * k)), photo || toned ? undefined : mean);
@@ -557,8 +622,8 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       if (rings.length) shapes.push({ rings, rule: 'evenodd', hex: toHex(rgb(j)) });
     });
     const notes = [toned ? `${photo ? '写真として' : '濃さがなめらかに変わる画像なので'}、{色数}色の絵に置き換えました。目や口、文字などの細かい部分は消えることがあります。絵を見て、足りないところは「絵を描く、塗る」で描き足してください。`
-      : `画像を{色数}色の絵に置き換えました。${to.some((t, j) => t !== j) ? '色が多いので、似た色はまとめています。' : ''}${odd ? '元の絵と違って見えるところがあります。線の途切れ、余計な色、消えた線がないか、絵で確かめてください。' : thin ? 'とても細い線（15cmのパズルで約0.4mmより細い線）があります。途切れや色の変化がないか、絵で確かめてください。' : lost > 0.004 ? '印刷に出ない小さな点は省きました。消えたところがないか、絵で確かめてください。' : '仕上がりを絵で確かめてください。'}`];
-    const doubt = toned ? 'rough' : odd ? 'differs' : small.length ? 'small' : thin ? 'thin' : to.some((t, j) => t !== j) ? 'rough' : null;
+      : `画像を{色数}色の絵に置き換えました。${to.some((t, j) => t !== j) ? '色が多いので、似た色はまとめています。' : ''}${odd ? '元の絵と違って見えるところがあります。線の途切れ、余計な色、消えた線がないか、絵で確かめてください。' : slope?.shade ? '色がなめらかに変わる所は、段に分かれています。気になるところがないか、絵で確かめてください。' : thin ? 'とても細い線（15cmのパズルで約0.4mmより細い線）があります。途切れや色の変化がないか、絵で確かめてください。' : lost > 0.004 ? '印刷に出ない小さな点は省きました。消えたところがないか、絵で確かめてください。' : '仕上がりを絵で確かめてください。'}`];
+    const doubt = toned ? 'rough' : odd ? 'differs' : slope?.shade ? 'rough' : small.length ? 'small' : thin ? 'thin' : to.some((t, j) => t !== j) ? 'rough' : null;
     return { shapes, frame, notes: [...notes, ...small], ...(doubt ? { doubt } : {}) };
   } finally { bmp.close(); }
 };

@@ -445,8 +445,10 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
         // ただし、黒い線と濃い灰色の塗りは別の色なので、大きくちがってもまとめるのは線どうしだけにする
         const under = side[c][t] > rim * 0.4;
         // JPEGでは、暗い線の色みが、となりの塗りの色みに引きずられる。明るさがほぼ同じなら、同じ色とみなす
-        const same = Math.hypot(...colors[c].map((v, j) => v - colors[t][j])) < 14 || (Math.abs(p[0] - q[0]) < 0.03 && p[0] + q[0] < 0.7 && tint < 0.055);
-        if (into[t] === t && (same || (slim && (d < (under ? 0.04 : 0.065) || (p[0] + q[0] < 0.7 && tint < 0.055 && d < (line(t) && !under ? 0.2 : 0.08)))))) { into[c] = t; moved = true; return; }
+        // どちらにもはっきり色みがあれば（こげ茶と深緑など）、もともと別の色
+        const drift = Math.min(Math.hypot(p[1], p[2]), Math.hypot(q[1], q[2])) < 0.02 ? 0.055 : 0.035;
+        const same = Math.hypot(...colors[c].map((v, j) => v - colors[t][j])) < 14 || (Math.abs(p[0] - q[0]) < 0.03 && p[0] + q[0] < 0.7 && tint < drift);
+        if (into[t] === t && (same || (slim && (d < (under || drift < 0.05 && p[0] + q[0] < 0.7 ? 0.04 : 0.065) || (p[0] + q[0] < 0.7 && tint < drift && d < (line(t) && !under ? 0.2 : 0.08)))))) { into[c] = t; moved = true; return; }
       }
     });
     if (moved) {

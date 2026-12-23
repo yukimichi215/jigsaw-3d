@@ -74,6 +74,8 @@ export interface Doc {
   settings: Settings;
   /** 画像から取り込んだ絵で、元の画像との見くらべが必要なわけ。見くらべが済んだら消す */
   doubt?: Doubt;
+  /** 画像から取り込んだ絵の、元の画像（data: の文字列）。見くらべるときだけに使う */
+  source?: string;
 }
 
 /** differs＝元の画像と違う所がある、thin＝とても細い線がある、small＝画素が足りない画像、rough＝写真や色の多い絵など、細部を省いて置き換えた */
