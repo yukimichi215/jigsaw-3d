@@ -285,7 +285,10 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
           return Math.hypot(...q.map((x, j) => x - p[j] - u * d[j]));
         };
         // 実際の画像の色が、割り当てた色よりも「2色の混ざり」にずっと近ければ、その色はそこにはない
-        if (off(img.map((q) => list.reduce((s, i) => s + q[i], 0) / list.length)) > Math.max(0.05, 0.35 * off(pal[c]))) continue;
+        // できあがりで0.25mmほどの筋なら、明るさが2色の間にあるだけで、にじみとみなす（重ね塗りの境目は、まっすぐには混ざらない）
+        const own = img.map((q) => list.reduce((s, i) => s + q[i], 0) / list.length), t = d[0] ? (own[0] - p[0]) / d[0] : 0;
+        const slight = (2 * list.length) / rim < 2.6 && Math.abs(d[0]) > 0.25 && t > 0.1 && t < 0.9 ? 0.13 : 0.05;
+        if (off(own) > Math.max(slight, 0.35 * off(pal[c]))) continue;
         for (const i of list) { put(i, gain(i, a) < gain(i, b) ? a : b); todo.add(i); for (const d of N8) todo.add(i + d); }
       }
       if (!todo.size) return;
@@ -434,15 +437,16 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
     const order = colors.map((_, j) => j).filter((j) => area[j]).sort((a, b) => count[b] - count[a] || area[b] - area[a]);
     order.forEach((c, r) => {
       // 線にしか使われていない色か。太めの線には、少しだけ芯がある
-      const slim = count[c] < Math.max(40 * K2, area[c] * 0.2);
+      const line = (j: number) => count[j] < Math.max(40 * K2, area[j] * 0.45), slim = line(c);
       const rim = side[c].reduce((s, v) => s + v, 0);
       for (const t of order.slice(0, r)) {
         const p = lab[c], q = lab[t], tint = Math.hypot(p[1] - q[1], p[2] - q[2]), d = Math.hypot(p[0] - q[0], tint);
-        // 下地とよく似た色の線は、わずかな差でも線として見えるので、下地には混ぜない。黒と、ほとんど黒の差は見分けにくい
+        // 下地とよく似た色の線は、わずかな差でも線として見えるので、下地には混ぜない。黒と、ほとんど黒の差は見分けにくい。
+        // ただし、黒い線と濃い灰色の塗りは別の色なので、大きくちがってもまとめるのは線どうしだけにする
         const under = side[c][t] > rim * 0.4;
         // JPEGでは、暗い線の色みが、となりの塗りの色みに引きずられる。明るさがほぼ同じなら、同じ色とみなす
         const same = Math.hypot(...colors[c].map((v, j) => v - colors[t][j])) < 14 || (Math.abs(p[0] - q[0]) < 0.03 && p[0] + q[0] < 0.7 && tint < 0.055);
-        if (into[t] === t && (same || (slim && (d < (under ? 0.04 : 0.065) || (p[0] + q[0] < 0.7 && tint < 0.055 && d < 0.2 && !(under && d > 0.08)))))) { into[c] = t; moved = true; return; }
+        if (into[t] === t && (same || (slim && (d < (under ? 0.04 : 0.065) || (p[0] + q[0] < 0.7 && tint < 0.055 && d < (line(t) && !under ? 0.2 : 0.08)))))) { into[c] = t; moved = true; return; }
       }
     });
     if (moved) {

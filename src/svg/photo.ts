@@ -417,6 +417,34 @@ const despeckle = (label: Int8Array, w: number, h: number, min: number, mean?: R
   return changed / n;
 };
 
+/** 細い所だけの色を、にじみの残りとみなす広さ（画素の数）。できあがりで約3平方mm */
+const SPECK = 260;
+/** 絵のどこにも太い所（5×5画素）がなく、合わせてもごくわずかな色は、にじみの残りなので、となりの色へ変える */
+const dust = (label: Int8Array, w: number, h: number, colors: number) => {
+  const at: number[][] = Array.from({ length: colors }, () => []), n = w * h;
+  for (let i = 0; i < n; i++) if (label[i] >= 0 && at[label[i]].length <= SPECK) at[label[i]].push(i);
+  at.forEach((list, c) => {
+    if (!list.length || list.length > SPECK) return;
+    const same = (i: number) => {
+      const x = i % w, y = (i - x) / w;
+      if (x < 2 || y < 2 || x > w - 3 || y > h - 3) return false;
+      for (let v = -2; v <= 2; v++) for (let u = -2; u <= 2; u++) if (label[i + v * w + u] !== c) return false;
+      return true;
+    };
+    if (list.some(same)) return;
+    for (let left = list; left.length;) {
+      const rest: number[] = [];
+      for (const i of left) {
+        const votes = new Map<number, number>(), x = i % w;
+        for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && label[j] >= 0 && label[j] !== c) votes.set(label[j], (votes.get(label[j]) ?? 0) + 1);
+        if (votes.size) label[i] = [...votes].sort((a, b) => b[1] - a[1])[0][0]; else rest.push(i);
+      }
+      if (rest.length === left.length) break;
+      left = rest;
+    }
+  });
+};
+
 /** 写真や画像を、数色の図形に置き換える */
 export const importPhoto = async (file: Blob): Promise<Imported> => {
   const bmp = await createImageBitmap(file).catch(() => {
@@ -458,6 +486,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     if (toned && !photo) calm(label, flat, read(bmp, 5).lab, mean, w, h);
     const lost = despeckle(label, w, h, photo ? 150 : toned ? 60 : Math.round(Math.min(60, 8 * k * k)), photo || toned ? undefined : mean);
     if (photo) despeckle(label, w, h, 150);
+    if (!photo && !toned) dust(label, w, h, mean.length);
     // ほんの少ししか残っていない色が、別の色とほとんど見分けられないなら、にじみが残ったものとみてまとめる。
     // 水色の上の白い線のように、両どなりの間の色でない淡い線は、差が小さくても目に見えるので残す
     if (!photo && !toned) {
