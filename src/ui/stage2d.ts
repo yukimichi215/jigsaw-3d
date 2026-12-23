@@ -3,7 +3,7 @@ import { boardRing } from '../core/board.ts';
 import type { Doc, LayoutResult, Ring, Shape } from '../core/types.ts';
 import { h, s, toast, icon } from './dom.ts';
 import { makeText, shiftShape } from './edit.ts';
-import { engine } from './engine.ts';
+import { quick } from './engine.ts';
 import { nextId, store } from './store.ts';
 
 const cache = new WeakMap<Ring[], string>();
@@ -371,7 +371,7 @@ export class Stage2D {
   }
 
   private async addShape(rings: Ring[], color: number | null): Promise<number | null> {
-    const [c] = await engine.normalize([{ id: 1, rings, rule: 'nonzero', color }], null);
+    const [c] = await quick.normalize([{ id: 1, rings, rule: 'nonzero', color }], null);
     const d = store.doc;
     if (!d || !c) return null;
     const id = nextId(d.shapes);

@@ -11,7 +11,7 @@ interface Job { op: string; args: unknown[]; key: string; ok: (v: never) => void
 
 /** 重い計算を裏側（Web Worker）に任せる窓口。同じ種類の依頼は最新のものだけ計算する */
 class EngineClient {
-  private worker!: Worker;
+  private worker: Worker | null = null;
   private queue: Job[] = [];
   private current: Job | null = null;
   private seq = 0;
@@ -22,12 +22,15 @@ class EngineClient {
   onBusy: (op: string | null) => void = () => {};
   onProgress: (label: string, ratio: number) => void = () => {};
 
-  constructor() { this.start(); }
-
-  private start() {
+  private stop() {
+    this.worker?.terminate();
+    this.worker = null;
     this.sent = -1;
-    this.worker = new Worker('worker.js', { type: 'module' });
-    this.worker.onmessage = (e: MessageEvent<{ id: number; result: never; error?: string; progress?: { label: string; ratio: number } }>) => {
+  }
+
+  private start(): Worker {
+    const w = this.worker = new Worker('worker.js', { type: 'module' });
+    w.onmessage = (e: MessageEvent<{ id: number; result: never; error?: string; progress?: { label: string; ratio: number } }>) => {
       if (e.data.progress) { this.onProgress(e.data.progress.label, e.data.progress.ratio); return; }
       if (e.data.id !== this.seq || !this.current) return;
       const job = this.current;
@@ -35,20 +38,19 @@ class EngineClient {
       if (e.data.error !== undefined) {
         // 途中で失敗した計算は内部の状態が不確かなので、作り直す
         console.error(job.op, e.data.error);
-        this.worker.terminate();
-        this.start();
+        this.stop();
         job.ng(new Error(e.data.error));
       } else job.ok(e.data.result);
       this.next();
     };
-    this.worker.onerror = (e) => {
+    w.onerror = (e) => {
       const job = this.current;
       this.current = null;
-      this.worker.terminate();
-      this.start();
+      this.stop();
       job?.ng(new Error(e.message || '計算部分を読み込めませんでした'));
       this.next();
     };
+    return w;
   }
 
   /** 進行中と待機中の計算をすべてやめる */
@@ -56,8 +58,7 @@ class EngineClient {
     const jobs = [...(this.current ? [this.current] : []), ...this.queue];
     this.current = null;
     this.queue = [];
-    this.worker.terminate();
-    this.start();
+    this.stop();
     this.onBusy(null);
     for (const j of jobs) j.ng(new Cancelled());
     return jobs.map((j) => j.op);
@@ -69,6 +70,7 @@ class EngineClient {
     this.onBusy(job?.op ?? null);
     if (!job) return;
     this.current = job;
+    const worker = this.worker ?? this.start();
     const args = job.args.slice();
     if (['layout', 'build', 'plates', 'inspect', 'export'].includes(job.op)) {
       const d = args[0] as Doc;
@@ -77,7 +79,7 @@ class EngineClient {
       args[0] = { ...d, rev, shapes: rev === this.sent ? undefined : d.shapes };
       this.sent = rev;
     }
-    this.worker.postMessage({ id: ++this.seq, op: job.op, args });
+    worker.postMessage({ id: ++this.seq, op: job.op, args });
   }
 
   private call<T>(op: string, args: unknown[], key = ''): Promise<T> {
@@ -97,3 +99,5 @@ class EngineClient {
   export(d: Doc, k: ExportKind) { return this.call<ExportFile>('export', [d, k]); }
 }
 export const engine = new EngineClient();
+/** 筆や文字を整える軽い計算の窓口。立体を計算しているあいだも、描いたものがすぐ反映される */
+export const quick = new EngineClient();

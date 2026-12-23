@@ -96,6 +96,11 @@ export class Engine {
   private grow(a: CS, d: number, join: 'Round' | 'Miter' = 'Round') {
     return this.t(a.offset(d, join, 2, Math.max(12, Math.min(64, Math.ceil(Math.abs(d) * 16) * 4))));
   }
+  /** 計算の誤差や重なりのすき間でできる、目に見えない小さな島と穴を取り除く */
+  private tidy(a: CS, min = 0.01) {
+    const all = this.rings(a), kept = all.filter((r) => Math.abs(area(r)) > min);
+    return kept.length === all.length ? a : this.cs(kept);
+  }
   private simple(a: CS, e: number) { return this.t(a.simplify(e)); }
 
   /** 取り込んだ図形や描いた線を、重なりのない輪郭に整える */
@@ -165,6 +170,18 @@ export class Engine {
     }
   }
 
+  /** 細い部分が多すぎる絵では、目につく長いものから順に、頂点の合計が上限に収まるだけを残す */
+  private keepLongest(list: { id: number; section: CS }[], limit: number) {
+    if (list.reduce((n, q) => n + q.section.numVert(), 0) <= limit) return;
+    const all = list.flatMap(({ id, section }) => this.rings(section).map((r) => {
+      const b = bounds([r]);
+      return { id, r, size: Math.hypot(b[2] - b[0], b[3] - b[1]) };
+    })).sort((a, b) => b.size - a.size);
+    let n = 0;
+    const kept = all.filter((q) => (n += q.r.length / 2) <= limit);
+    for (const q of list) q.section = this.cs(kept.filter((k) => k.id === q.id).map((k) => k.r));
+  }
+
   private findRegions(doc: Doc, pos: { scale: number; ox: number; oy: number }, key: unknown[]) {
     const s = doc.settings;
 
@@ -174,11 +191,13 @@ export class Engine {
     const seen = new Map<number, CS[]>();
     const above: CS[] = [];
     const total = list.length;
+    // 頂点の多い絵ほど、印刷に影響しない範囲（最大0.04mm）で粗くする
+    const fine = Math.min(0.04, Math.max(0.015, list.reduce((n, q) => n + q.rings.reduce((k, r) => k + r.length / 2, 0), 0) * 5e-7));
     let all: CS | null = null, allCount = 0;
     list.forEach((q, i) => {
       if (i % 40 === 0) this.progress('絵の重なりを計算しています', i / total);
       const mark = this.trash.length;
-      const me = this.simple(this.cs(q.rings), 0.015);
+      const me = this.simple(this.cs(q.rings), fine);
       const hits: number[] = [];
       for (let k = 0; k < i; k++) if (hitBox(list[k].box, q.box)) hits.push(k);
       let vis = me;
@@ -200,20 +219,37 @@ export class Engine {
     const thinParts: { id: number; section: CS }[] = [];
     const half = s.nozzle / 2;
     const extra: { id: number; section: CS }[] = [];
+    let done = 0;
     for (const [id, list] of by) {
-      const c = this.union(list);
-      const wide = this.grow(this.grow(c, -half * 0.95), half * 0.95);
-      const narrow = this.sub(c, this.grow(wide, 0.03));
+      this.progress('細い線を調べています', done++ / by.size);
+      const c = this.tidy(this.union(list));
+      const wide = this.grow(this.simple(this.grow(c, -half * 0.95, 'Miter'), 0.01), half * 0.95, 'Miter');
+      const narrow = this.sub(c, this.grow(wide, 0.03, 'Miter'));
       // 色どうしの境目にできる、ごく細いくずは数えない
-      const real = this.grow(this.grow(narrow, -0.04), 0.04);
+      const real = this.grow(this.simple(this.grow(narrow, -0.04, 'Miter'), 0.01), 0.04, 'Miter');
       const a = c.area();
       if (a > 0) lost.set(id, real.area() / a);
       if (!real.isEmpty()) thinParts.push({ id, section: real });
-      if (s.thicken && !real.isEmpty()) extra.push({ id, section: this.grow(real, half * 0.8) });
       out.set(id, c);
     }
-    const raw = this.union([...out.values()]);
-    for (const e of extra) for (const [id, c] of out) out.set(id, id === e.id ? this.add(c, e.section) : this.sub(c, e.section));
+    this.keepLongest(thinParts, 8000);
+    if (s.thicken) for (const { id, section } of thinParts) extra.push({ id, section: this.simple(this.grow(section, half * 0.8), fine) });
+    const raw = this.tidy(this.union([...out.values()]));
+    // 太らせた線を重ねる。線どうしが重なるところは、あとの色を優先する
+    if (extra.length) {
+      const own = new Map<number, CS>();
+      let later = this.empty();
+      for (const e of extra.reverse()) {
+        own.set(e.id, this.sub(e.section, later));
+        later = this.add(later, e.section);
+      }
+      done = 0;
+      for (const [id, c] of out) {
+        this.progress('細い線を太らせています', done++ / out.size);
+        const rest = this.sub(c, later), mine = own.get(id);
+        out.set(id, mine ? this.add(rest, mine) : rest);
+      }
+    }
     this.regionKept = this.sweep(new Set<unknown>([...out.values(), ...thinParts.map((t) => t.section), raw]));
     this.regionKey = key;
     this.regions = { map: out, lost, thin: thinParts, raw };
@@ -231,7 +267,7 @@ export class Engine {
       const k = top(c.height);
       heights.set(k, [...(heights.get(k) ?? []), { id: c.id, section: this.and(r, board) }]);
     }
-    const colored = this.union([...heights.values()].flat().map((c) => c.section));
+    const colored = this.tidy(this.union([...heights.values()].flat().map((c) => c.section)));
     const bare = this.sub(board, colored);
     const bareTop = top(0);
     heights.set(bareTop, [...(heights.get(bareTop) ?? []), { id: -1, section: bare }]);
@@ -240,14 +276,17 @@ export class Engine {
     const above: { top: number; section: CS; list: { id: number; section: CS }[] }[] = [];
     let acc = this.cs([]);
     order.forEach(([z, list], i) => {
+      this.progress('高さごとに分けています', i / order.length);
       let sec: CS;
       if (i === order.length - 1) sec = board;
       else {
         // 印刷できない細かなくずを落とす。角は丸めずに残す
-        const own = list.map((l) => this.and(l.section, this.grow(this.grow(l.section, -0.1), 0.16)));
-        const raw = this.union([acc, ...own]);
-        const gaps = this.sub(this.grow(this.grow(raw, e), -e), this.grow(raw, 0.01)).decompose().filter((g) => (this.t(g), g.area() > 0.03));
-        sec = gaps.length ? this.and(this.union([raw, ...gaps.map((g) => this.grow(g, 0.02))]), board) : raw;
+        const own = list.map((l) => this.and(l.section, this.grow(this.grow(l.section, -0.1, 'Miter'), 0.16, 'Miter')));
+        const raw = this.tidy(this.union([acc, ...own]));
+        const closed = this.grow(this.simple(this.grow(raw, e, 'Miter'), 0.01), -e, 'Miter');
+        const gaps = this.rings(this.sub(closed, this.grow(raw, 0.01, 'Miter'))).filter((r) => Math.abs(area(r)) > 0.03);
+        sec = gaps.length ? this.and(this.add(raw, this.grow(this.cs(gaps), 0.02, 'Miter')), board) : raw;
+        sec = this.tidy(sec);
       }
       acc = sec;
       above.push({ top: z, section: sec, list });
@@ -304,18 +343,24 @@ export class Engine {
     this.progress('ピースに分けています', 0);
     const boardRings = this.rings(board);
     const edge = boardRings.map((r) => thin([...r, r[0], r[1]], 0.08).slice(0, -2));
-    let frags: CS[] = [], cutArea = 0;
-    // 分割線が重なった場合は、利用者に頼まず自動でやり直す
-    for (let k = 0; k < 6 && Math.abs(cutArea - 1) > 0.002; k++) {
+    let shrunk: CS[] = [], cutArea = 0, split = 1;
+    const outers = (f: CS) => this.rings(f).filter((r) => area(r) > 0);
+    // 分割線が重なった場合や、くびれてちぎれたピースがある場合は、利用者に頼まず自動でやり直す
+    for (let k = 0; k < 8 && (Math.abs(cutArea - 1) > 0.002 || split); k++) {
       const cells = makeCells(W, H, edge, {
         layout: s.layout, tab: s.tab, count: s.count, seed: s.seed + k * 7919, tabSize: s.tabSize, jitter: s.jitter, gap: s.gap,
       });
-      frags = this.fragments(cells, board, s);
+      const frags = this.fragments(cells, board, s);
       cutArea = frags.reduce((q, f) => q + f.area(), 0) / board.area();
+      shrunk = frags.map((f) => this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY)).filter((f) => f.area() > 1);
+      split = shrunk.filter((f) => outers(f).length > 1).length;
     }
-    const pieces = frags
-      .map((f) => this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY))
-      .filter((f) => f.area() > 1)
+    const pieces = shrunk
+      // どうしてもちぎれるときは、いちばん大きいかたまりだけを残す
+      .map((f) => {
+        const o = outers(f);
+        return o.length < 2 ? f : this.and(f, this.cs([o.reduce((a, b) => (area(b) > area(a) ? b : a))]));
+      })
       .map((c) => ({ c, b: c.bounds() }))
       .sort((a, b) => {
         // 左上から右下へ番号を振る
@@ -329,12 +374,12 @@ export class Engine {
     // もとの絵で細かった部分が、仕上がりでも同じ色で残っているかを調べる
     const half = s.nozzle * 0.475;
     const bare = this.sub(board, raw);
-    const bareThin = this.sub(bare, this.grow(this.grow(bare, -half), half + 0.03));
+    const bareThin = this.sub(bare, this.grow(this.simple(this.grow(bare, -half, 'Miter'), 0.01), half + 0.03, 'Miter'));
     const missing = [...narrow, { id: -1, section: bareThin }].filter((n) => !n.section.isEmpty()).map((n) => {
       const now = this.union(tiers.flatMap((t) => t.colors.filter((c) => c.id === n.id).map((c) => c.section)));
-      return this.sub(this.and(n.section, board), this.grow(now, 0.03));
+      return this.sub(this.and(n.section, board), this.grow(now, 0.03, 'Miter'));
     });
-    const crushed = this.grow(this.grow(this.union(missing), -0.04), 0.04);
+    const crushed = this.grow(this.simple(this.grow(this.union(missing), -0.04, 'Miter'), 0.01), 0.04, 'Miter');
 
     const layout: LayoutResult = {
       board: boardRings, pieces: pieces.map((p) => this.rings(p)), ...pos, width: W, height: H,
@@ -382,7 +427,7 @@ export class Engine {
 
   /** 断面を、立体に使う輪郭にする。yを上向きに変え、保存の精度（単精度）にそろえる */
   private loops(c: CS, h: number): Ring[] {
-    return this.rings(c).map((r) => {
+    const list = this.rings(c).map((r) => {
       const o: Ring = [];
       for (let i = r.length - 2; i >= 0; i -= 2) {
         const x = Math.fround(r[i]), y = Math.fround(h - r[i + 1]), n = o.length;
@@ -391,10 +436,20 @@ export class Engine {
       while (o.length > 2 && Math.hypot(o[0] - o[o.length - 2], o[1] - o[o.length - 1]) <= 2e-4) o.length -= 2;
       return o;
     }).filter((r) => r.length >= 6 && Math.abs(area(r)) > 1e-4);
+    // 輪郭どうしが1点で触れているところは、それぞれ内側へごくわずかに（段のずれより小さく）離す
+    const count = new Map<string, number>(), key = (x: number, y: number) => `${Math.round(x * 1000)},${Math.round(y * 1000)}`;
+    for (const r of list) for (let i = 0; i < r.length; i += 2) count.set(key(r[i], r[i + 1]), (count.get(key(r[i], r[i + 1])) ?? 0) + 1);
+    if (![...count.values()].some((n) => n > 1)) return list;
+    return list.map((r) => r.map((v, i) => {
+      const x = i & ~1, n = r.length;
+      if (count.get(key(r[x], r[x + 1]))! < 2) return v;
+      const a = (x + n - 2) % n, b = (x + 2) % n, dx = r[b] - r[a], dy = r[b + 1] - r[a + 1], l = Math.hypot(dx, dy) || 1;
+      return Math.fround(v + ((i & 1 ? dx : -dy) / l) * 0.0015);
+    }));
   }
   /** 糸のように細い部分と、1点だけで触れ合う部分をなくす。inset は内側へずらす量 */
   private clean(c: CS, r = TINY, inset = 0.002) {
-    return this.grow(this.grow(c, -r), r - inset);
+    return this.grow(this.simple(this.grow(this.simple(c, 0.0005), -r), 0.001), r - inset);
   }
   private mesh(slabs: Slab[]): Mesh {
     return stack(slabs, (p) => this.wasm.triangulate(p));
@@ -439,15 +494,16 @@ export class Engine {
     // ピースごとに段の形を整える。ふちに残る細い溝は埋め、細い盛り上がりは低いほうへ落とす
     const level: CS[] = [p];
     for (let k = 1; k < tiers.length; k++) {
-      const low = this.grow(this.grow(this.sub(p, local[k].section), -r), r * 1.03);
-      let c = low.isEmpty() ? this.grow(p, -STEP * k) : this.grow(this.grow(this.sub(p, low), -r), r - STEP * k);
+      const low = this.simple(this.grow(this.simple(this.grow(this.sub(p, local[k].section), -r), 0.004), r * 1.03), 0.004);
+      let c = low.isEmpty() ? this.grow(p, -STEP * k) : this.grow(this.simple(this.grow(this.sub(p, low), -r), STEP * 0.2), r - STEP * k);
       const prev = level[k - 1];
-      if (this.sub(c, prev).area() > 1e-7) c = this.clean(this.and(c, this.grow(prev, -STEP)), TINY, STEP);
+      // 下の段のふちに触れていると面がつぶれるので、必ず内側に離す
+      if (this.sub(c, this.grow(prev, -STEP * 0.4, 'Miter')).area() > 1e-9) c = this.clean(this.and(c, this.grow(prev, -STEP)), TINY, STEP);
       if (c.area() < 0.1) break;
-      level.push(c);
+      // 段のずれ(STEP)より十分小さい範囲で点を間引く。間引かないと、段を重ねるごとに点が増え続ける
+      level.push(this.simple(c, STEP * 0.3));
     }
-    // 段のずれ(STEP)より十分小さい範囲で点を間引く
-    const ring = level.map((c, k) => this.loops(k ? this.simple(c, STEP * 0.4) : c, H));
+    const ring = level.map((c) => this.loops(c, H));
 
     // 色ごとの部品
     const caps: { color: number; c: CS; z0: number; z1: number }[] = [];
@@ -458,7 +514,7 @@ export class Engine {
         let mine = rest;
         if (j < t.colors.length - 1) { mine = this.and(rest, local[k].colors[j]); rest = this.sub(rest, mine); }
         if (q.id === -1) return;
-        const x = this.clean(mine);
+        const x = this.clean(this.simple(mine, 0.002));
         if (x.area() > 0.02) caps.push({ color: q.id, c: this.simple(x, 0.002), z0: t.top > s.base + 1e-6 ? s.base : t.top - SKIN, z1: t.top });
       });
     });
@@ -492,9 +548,10 @@ export class Engine {
       let c = p;
       if (under.length) {
         c = this.clean(this.sub(p, this.union(under)), 0.05, STEP * k + 0.002);
-        if (this.sub(c, last).area() > 1e-7) c = this.clean(this.and(c, this.grow(last, -STEP)));
+        if (this.sub(c, this.grow(last, -STEP * 0.4, 'Miter')).area() > 1e-9) c = this.clean(this.and(c, this.grow(last, -STEP)));
       }
       if (c.area() < 0.1 || (k && body.length < k)) return;
+      if (k) c = this.simple(c, STEP * 0.2);
       body.push({ top: f, loops: k ? this.loops(c, H) : ring[0] });
       last = c;
     });

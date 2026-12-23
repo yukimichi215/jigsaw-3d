@@ -86,7 +86,7 @@ const jobs = {
     await p.waitForTimeout(700);
     await p.screenshot({ path: `${OUT}/plates.png` });
     for (const d of await p.locator('#panel details').all()) await d.locator('> summary').click();
-    for (const l of ['印刷用のSTL', '色つきの3MF', 'はめ合いテスト', '色別のSTL', 'ピース別のSTL', '組み立てた形のSTL', 'トレイだけ', '作業ファイル']) {
+    for (const l of ['印刷用のSTL', '色つきの3MF（PrusaSlicer用）', '色つきの3MF（Bambu Studio・OrcaSlicer用）', 'はめ合いテスト', '色別のSTL', 'ピース別のSTL', '組み立てた形のSTL', 'トレイだけ', '作業ファイル']) {
       const f = await save(p, l);
       assert.ok(f.data.length > 500, l);
       console.log('   ', f.name, (f.data.length / 1024).toFixed(0) + 'KB');
@@ -125,6 +125,84 @@ const jobs = {
     console.log('    図形3000個', Date.now() - t, 'ms');
     await p.screenshot({ path: `${OUT}/many.png` });
   },
+  async やり直しと直し方() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    const num = (label) => p.locator(`#panel input[aria-label="${label}（数値で入力）"]`);
+    const put = async (label, v) => { await num(label).fill(String(v)); await num(label).press('Enter'); await p.waitForTimeout(60); };
+    await p.click('text=ねこ');
+    await p.waitForSelector('.canvas2d [data-id]');
+    const n0 = await count(p);
+    // 文字を置いて、あとから打ち直す
+    const box = await p.locator('.canvas2d').boundingBox();
+    await p.click('.tools button:has-text("文字")');
+    await p.fill('.options input[type=text]', 'たま');
+    await p.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.5);
+    await p.waitForSelector('.options input[aria-label="文字を打ち直す"]');
+    const text = p.locator('.canvas2d [data-id]').last(), d0 = await text.getAttribute('d');
+    await p.fill('.options input[aria-label="文字を打ち直す"]', 'みけねこ');
+    await p.waitForFunction((d) => [...document.querySelectorAll('.canvas2d [data-id]')].at(-1).getAttribute('d') !== d, d0);
+    assert.equal(await count(p), n0 + 1, '打ち直しても図形は1つ');
+    // 選んだ図形の色を、丸を押して変える
+    const f0 = await text.getAttribute('fill');
+    for (const b of await p.locator('#panel button.swatch').all()) { await b.click(); if (await text.getAttribute('fill') !== f0) break; }
+    assert.notEqual(await text.getAttribute('fill'), f0, '選んだ図形の色が変わる');
+    // 別の絵を開いても、前の作業に戻れる
+    await step(p, 1);
+    await p.click('text=ロケット');
+    await p.waitForSelector('#toast button:has-text("前の作業に戻す")');
+    await p.click('#toast button');
+    await p.waitForTimeout(200);
+    assert.equal(await count(p), n0 + 1, '前の作業に戻る');
+    await idle(p);
+    // 縦横の比、空の入力
+    await step(p, 3);
+    const size = async () => [+(await num('横').inputValue()), +(await num('縦').inputValue())];
+    await step(p, 1); await p.click('text=さかな'); await p.waitForTimeout(500); await step(p, 3);
+    const [w, h] = await size();
+    for (const v of [31, 500, 60, 499, 33, w]) await put('横', v);
+    const [w2, h2] = await size();
+    assert.ok(Math.abs(w2 - w) < 0.2 && Math.abs(h2 - h) < 0.2, `比が崩れない ${w}x${h} → ${w2}x${h2}`);
+    await put('横', 500); let q = await size(); assert.ok(Math.abs(q[0] / q[1] - w / h) < 0.02, `端でも比が保たれる ${q}`);
+    await put('横', '');
+    assert.deepEqual(await size(), q, '空の入力は元に戻る');
+    // 印刷台に載らないトレイを、その場で直す
+    await step(p, 4);
+    await p.click('button:has-text("載る大きさに縮める")', { timeout: 60000 });
+    await p.waitForFunction(() => document.querySelector('.verdict') && !document.querySelector('.checks[aria-busy]') && !document.querySelector('.verdict.bad'), null, { timeout: 60000 });
+    // 層の厚みを変えると高さもそろう
+    await step(p, 3);
+    await p.click('summary:has-text("細かい印刷設定")');
+    await put('1層の厚み', 0.28);
+    await step(p, 2);
+    for (const i of await p.locator('#panel input[aria-label="高さ（数値で入力）"]').all()) { const v = +(await i.inputValue()) / 0.28; assert.ok(Math.abs(v - Math.round(v)) < 0.02, `高さが層の倍数 ${v}`); }
+    await step(p, 4);
+    await p.waitForFunction(() => document.querySelector('.verdict') && !document.querySelector('.checks[aria-busy]'), null, { timeout: 60000 });
+    assert.equal(await p.locator('text=割り切れません').count(), 0);
+    // 画像を開く
+    await p.setInputFiles('#file', { name: '画面.png', mimeType: 'image/png', buffer: await p.screenshot() });
+    await p.waitForFunction(() => /置き換えました/.test(document.querySelector('.notes')?.textContent ?? ''), null, { timeout: 60000 });
+    await idle(p);
+    await p.screenshot({ path: `${OUT}/photo.png` });
+  },
+  async 中止とやり直し() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    let s = '';
+    for (let i = 0; i < 500; i++) {
+      const pts = Array.from({ length: 60 }, (_, k) => { const a = k * 0.10472, r = 14 + 6 * Math.sin(k * 2.1 + i); return `${((i * 137) % 800 + r * Math.cos(a)).toFixed(1)},${((i * 91) % 600 + r * Math.sin(a)).toFixed(1)}`; });
+      s += `<polygon points="${pts.join(' ')}" fill="hsl(${(i * 53) % 360} 60% ${30 + (i % 5) * 12}%)"/>`;
+    }
+    await p.setInputFiles('#file', { name: 'many.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">${s}</svg>`) });
+    await p.waitForSelector('.canvas2d [data-id]', { timeout: 60000 });
+    await p.click('.busy-mark button:has-text("中止")', { timeout: 60000 });
+    await p.waitForSelector('.busy-mark button:has-text("もう一度計算")');
+    await p.waitForTimeout(800);
+    assert.ok(await p.locator('.busy-mark:has-text("中止しました")').isVisible(), '止まったまま待つ');
+    await p.screenshot({ path: `${OUT}/halt.png` });
+    await p.click('.busy-mark button');
+    await p.waitForSelector('.busy-mark button:has-text("中止")');
+    await idle(p);
+    assert.ok(await p.locator('.empty3d').isHidden(), 'やり直すと立体ができる');
+  },
   async スマートフォン() {
     const p = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
     await p.screenshot({ path: `${OUT}/m1.png` });
@@ -132,6 +210,12 @@ const jobs = {
     await p.waitForSelector('.canvas2d [data-id]');
     await idle(p);
     await p.screenshot({ path: `${OUT}/m2.png` });
+    // 道具と設定欄が、板に重ならない
+    const over = await p.evaluate(() => {
+      const r = (q) => document.querySelector(q).getBoundingClientRect(), b = r('.board');
+      return ['.tools', '.options', '.views'].filter((q) => { const o = r(q); return o.left < b.right && o.right > b.left && o.top < b.bottom && o.bottom > b.top; });
+    });
+    assert.deepEqual(over, [], '絵に重なる部品');
     await step(p, 3);
     await p.tap('button:has-text("絵の形")');
     await idle(p);
@@ -145,7 +229,8 @@ const jobs = {
 };
 const only = process.argv.slice(2);
 const results = await Promise.all(Object.entries(jobs).filter(([k]) => !only.length || only.includes(k)).map(async ([k, f]) => {
-  try { await f(); return `OK  ${k}`; } catch (e) { process.exitCode = 1; return `NG  ${k}: ${e.message.slice(0, 600)}`; }
+  const t0 = Date.now();
+  try { await f(); console.log('   ', k, Date.now() - t0, 'ms'); return `OK  ${k}`; } catch (e) { process.exitCode = 1; return `NG  ${k}: ${e.message.slice(0, 600)}`; }
 }));
 console.log(results.join('\n'));
 if (errors.length) { console.log('画面のエラー:\n' + [...new Set(errors)].join('\n')); process.exitCode = 1; }

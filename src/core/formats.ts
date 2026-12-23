@@ -117,14 +117,16 @@ export const auditStl = (d: Uint8Array): Audit => {
   };
   const edges = new Map<number, number>(), pos: number[] = [], link: number[] = [], tri: number[] = [];
   const root = (i: number): number => { while (link[i] !== i) i = link[i] = link[link[i]]; return i; };
-  let flat = 0;
+  let flat = 0, broken = 0;
   const M = 67108864;
   for (let t = 0; t < n; t++) {
     const id: number[] = [];
     for (let k = 0; k < 3; k++) {
-      const o = 84 + t * 50 + 12 + 12 * k;
-      id.push(vertex(v.getFloat32(o, true), v.getFloat32(o + 4, true), v.getFloat32(o + 8, true)));
+      const o = 84 + t * 50 + 12 + 12 * k, x = v.getFloat32(o, true), y = v.getFloat32(o + 4, true), z = v.getFloat32(o + 8, true);
+      if (Number.isFinite(x + y + z)) id.push(vertex(x, y, z));
     }
+    // 数になっていない座標があれば、壊れたデータとして数える
+    if (id.length < 3) { broken++; continue; }
     if (id[0] === id[1] || id[1] === id[2] || id[0] === id[2]) { flat++; continue; }
     tri.push(...id);
     link[root(id[0])] = root(id[1]);
@@ -135,7 +137,7 @@ export const auditStl = (d: Uint8Array): Audit => {
       edges.set(key, (edges.get(key) ?? 0) + (a < b ? 1 : 1000));
     }
   }
-  let open = 0;
+  let open = broken;
   for (const c of edges.values()) if (c !== 1001) open++;
   const vol = new Map<number, number>();
   for (let i = 0; i < tri.length; i += 3) {

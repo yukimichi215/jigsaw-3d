@@ -1,7 +1,7 @@
 import { applyMat, mul, type Mat } from '../core/geom.ts';
 import type { Shape } from '../core/types.ts';
 import { textShape } from '../svg/import.ts';
-import { engine } from './engine.ts';
+import { quick } from './engine.ts';
 import { store } from './store.ts';
 
 /** 図形を動かす、広げる、回す。文字は、打ち直すときのために置き場所も覚え直す */
@@ -13,7 +13,7 @@ export const shiftShape = (q: Shape, m: Mat): Shape => ({
 export const makeText = async (text: NonNullable<Shape['text']>, color: number | null): Promise<Shape | null> => {
   const rings = (await textShape(text.value, text.font, text.bold)).map((r) => applyMat(text.mat, r));
   if (!rings.length) return null;
-  const [c] = await engine.normalize([{ id: 1, rings, rule: 'evenodd', color }], null);
+  const [c] = await quick.normalize([{ id: 1, rings, rule: 'evenodd', color }], null);
   return c ? { ...c, text } : null;
 };
 

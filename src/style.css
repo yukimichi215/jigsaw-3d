@@ -202,3 +202,5 @@ summary { cursor: pointer; color: var(--go); padding: 5px 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media (pointer: coarse) { .drop span { display: none; } }
+.num input { appearance: textfield; -moz-appearance: textfield; }
+.num input::-webkit-inner-spin-button { appearance: none; margin: 0; }
