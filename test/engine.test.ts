@@ -7,7 +7,7 @@ import { Engine } from '../src/core/build.ts';
 import { autoHeights, BASE, pickColors, respace } from '../src/core/color.ts';
 import { auditStl, stl } from '../src/core/formats.ts';
 import { DEFAULTS, type Doc, type Settings, type Shape } from '../src/core/types.ts';
-import { ellipseRing, strokeRings, dash, area } from '../src/core/geom.ts';
+import { ellipseRing, strokeRings, dash, area, inRings, ringsDist } from '../src/core/geom.ts';
 import { flattenPath } from '../src/core/path.ts';
 
 const wasm = await Module({ wasmBinary: await readFile(new URL('../vendor/manifold/manifold.wasm', import.meta.url)) });
@@ -146,6 +146,40 @@ test('線と線のすき間：残せるすき間は残し、埋まるすき間�
   assert.equal(warned(pair(0.65)), false, '0.65mmは残る');
   assert.equal(warned(pair(0.4)), true, '0.4mmは埋まる');
   assert.equal(warned(pair(3)), false, '離れた線');
+});
+
+test('元の絵の線や点は、どんなに細くても、残るか、消えたと知らせる', () => {
+  const near = (rings: number[][], x: number, y: number) => inRings(rings, x, y) || ringsDist(rings, x, y) < 0.75;
+  // 絵の大きさ、線の太さ(mm)、板の幅、ピース数、すき間
+  for (const [art, mm, width, count, gap] of [[2000, 0.068, 150, 24, 0.2], [2000, 0.004, 150, 24, 0.2], [24, 0.02, 60, 24, 0.3], [20000, 0.2, 210, 60, 0.3], [300, 0.5, 100, 120, 0.3]]) {
+    const u = art / (width - 10), at = (v: number[]) => v.map((q) => q * art);
+    const lines = [ellipseRing(0.5, 0.35, 0.25, 0.25), ellipseRing(0.4, 0.3, 0.03, 0.03), [0.1, 0.62, 0.9, 0.62], [0.05, 0.05, 0.2, 0.6]].map(at);
+    const d: Doc = {
+      name: '細い線', artW: art, artH: art * 0.7, colors: [{ id: 2, hex: '#222222', height: 1 }],
+      shapes: engine.normalize(lines.map((l, i) => ({ id: i + 1, color: 2, rule: 'nonzero', rings: strokeRings(l, l.length > 4, mm * u) })), [0, 0, art, art * 0.7]),
+      settings: { ...DEFAULTS, width, height: width * 0.7 + 3, count, gap },
+    };
+    const { scale, ox, oy } = engine.layout(d);
+    // 上から見える黒い面。できあがりの立体から、上を向いた三角形を集める
+    const caps = engine.build(d).pieces.flatMap((p) => p.parts.filter((q) => q.color === 2).flatMap((q) => {
+      const out: number[][] = [];
+      for (let i = 0; i < q.pos.length; i += 9) {
+        const [ax, ay, az, bx, by, bz, cx, cy, cz] = q.pos.subarray(i, i + 9);
+        if (az === bz && bz === cz && (bx - ax) * (cy - ay) - (by - ay) * (cx - ax) > 0) out.push([ax, d.settings.height - ay, bx, d.settings.height - by, cx, d.settings.height - cy]);
+      }
+      return out;
+    }));
+    let missing = 0;
+    for (const l of lines) for (let i = 0; i + 3 < l.length; i += 2) {
+      const n = Math.max(1, Math.ceil(Math.hypot(l[i + 2] - l[i], l[i + 3] - l[i + 1]) * scale / 2));
+      for (let k = 0; k < n; k++) {
+        const x = (l[i] + (l[i + 2] - l[i]) * k / n) * scale + ox, y = (l[i + 1] + (l[i + 3] - l[i + 1]) * k / n) * scale + oy;
+        if (!caps.some((t) => near([t], x, y))) missing++;
+      }
+    }
+    assert.ok(!missing || engine.inspect(d).checks.some((c) => /途切れ|つぶれ/.test(c.title)), `${JSON.stringify([art, mm, width])}：${missing}か所が知らせなしに消えた`);
+    if (mm < 0.1) assert.ok(caps.length > 50, '細い線が残っている');
+  }
 });
 
 test('自動の高さは、どの色も2層以上の差がつく', () => {

@@ -300,6 +300,9 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
   const bmp = await createImageBitmap(file).catch(() => {
     throw new ImportError('この画像は読めませんでした。PNGかJPEGで保存し直してから選んでください。');
   });
+  // 画素が足りない絵は、線がぼやけていて元の色や形を読み取りきれない
+  const long = Math.max(bmp.width, bmp.height);
+  const small = long < 600 ? [`小さい画像（長いほうが${long}ドット）なので、細い線や文字が崩れたり、色が変わったりすることがあります。もっと大きい画像があれば、そちらを選んでください。`] : [];
   try {
     let p = read(bmp, 0);
     const { w, h } = p, n = w * h;
@@ -308,12 +311,20 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     if (some < n * 0.002) throw new ImportError('絵が入っていない画像です。別の画像を選んでください。');
     const flat = flatPixels(p), frame: Imported['frame'] = [0, 0, w, h];
     const line = lineArt(p, flat);
-    if (line) return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。'] };
+    if (line) return { shapes: line.shapes, frame, notes: ['線画として、紙と線の2色で読み取りました。印刷できないほど細い線は、自動で太らせます。', ...small] };
     for (const f of flat) even += f;
     const photo = even < some * 0.7;
     // 写真は、細かなざらつきを先にならす
     if (photo) p = read(bmp, 3);
     const mean = palette(p, flat, photo), label = classify(p, flat, mean, photo);
+    // なめらかに濃さが変わる絵（白黒写真など）は、選んだ色から外れた画素が多い
+    let off = 0;
+    for (let i = 0; i < n; i++) {
+      if (!flat[i] || label[i] < 0) continue;
+      const m = mean[label[i]];
+      if (Math.hypot(p.lab[3 * i] - m[0], p.lab[3 * i + 1] - m[1], p.lab[3 * i + 2] - m[2]) > 0.025) off++;
+    }
+    const toned = photo || off > even * 0.2;
     const lost = despeckle(label, w, h, photo ? 150 : 14);
     if (photo) despeckle(label, w, h, 150);
     const sum = mean.map(() => [0, 0, 0, 0]);
@@ -346,9 +357,9 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       const rings = outline(alpha, w, h);
       if (rings.length) shapes.push({ rings, rule: 'evenodd', hex: toHex(rgb(j)) });
     });
-    const notes = [photo ? '写真として、{色数}色の絵に置き換えました。目や口、文字などの細かい部分は消えることがあります。左の絵を見て、足りないところは筆で描き足してください。'
+    const notes = [toned ? `${photo ? '写真として' : '濃さがなめらかに変わる画像なので'}、{色数}色の絵に置き換えました。目や口、文字などの細かい部分は消えることがあります。左の絵を見て、足りないところは筆で描き足してください。`
       : `画像を{色数}色の絵に置き換えました。${lost > 0.004 ? '印刷に出ない小さな点は省きました。左の絵で、消えたところがないか確かめてください。' : '左の絵で、仕上がりを確かめてください。'}`];
-    return { shapes, frame, notes };
+    return { shapes, frame, notes: [...notes, ...small] };
   } finally { bmp.close(); }
 };
 

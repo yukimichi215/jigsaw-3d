@@ -200,7 +200,8 @@ summary { cursor: pointer; color: var(--go); padding: 5px 0; }
   .busy-mark, .both .busy-mark { left: 50%; top: 54px; font-size: 13px; }
   .options input[type="range"] { width: 84px; }
   .options .tip { display: none; }
-  .options.rows { flex-wrap: wrap; gap: 4px; } .options.rows button { padding: 6px 4px; gap: 3px; } .options.rows input[type="text"] { width: 104px; }
+  .options.rows { flex-wrap: wrap; gap: 4px; max-width: calc(100% - 118px); } .options.rows button { padding: 6px 4px; gap: 3px; } .options.rows input[type="text"] { width: 84px; } .options.rows select { width: 92px; } .options.rows label { gap: 3px; }
+  main:has(.options.rows select) { grid-template-rows: calc(46dvh + 44px) minmax(0, 1fr); }
   #toast { bottom: 12px; padding: 9px 14px; gap: 10px; font-size: 14px; line-height: 1.45; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

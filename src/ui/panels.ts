@@ -451,7 +451,7 @@ const stepSave = (v: SaveView): Panel => {
   syncs.push(() => {
     const n = info?.plates ?? 1, tray = S().tray;
     zipNote.textContent = n > 1 || tray
-      ? `ZIPという1つにまとめたファイルで届きます。開くと、${n > 1 ? `ピースのSTLが印刷台ごとに${n}つ` : 'ピースのSTL'}${tray ? '、トレイのSTLが1つ' : ''}入っています。色つきの3MFも、同じ分け方で届きます。`
+      ? `ZIPという1つにまとめたファイルで届きます。開くと、${n > 1 ? `ピースのSTLが印刷台ごとに${n}個` : 'ピースのSTL'}${tray ? '、トレイのSTLが1個' : ''}入っています。色つきの3MFも、同じ分け方で届きます。`
       : 'STLファイルが1つ届きます。';
   });
   const el = h('div', {},
