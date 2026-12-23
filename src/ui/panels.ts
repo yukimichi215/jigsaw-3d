@@ -24,7 +24,12 @@ const section = (title: string, ...kids: (Node | string | null)[]) => h('section
 const body = (...kids: Node[]) => h('div', { class: 'body' }, ...kids);
 const foot = (...kids: Node[]) => h('div', { class: 'foot' }, ...kids);
 /** 使う人が限られる設定は、中身を言葉で書いた見出しの下にたたんでおく */
-const fold = (title: string, sub: string, ...kids: (Node | null)[]) => h('details', {}, h('summary', {}, h('span', {}, h('strong', {}, title), sub ? h('small', {}, sub) : null)), h('div', { class: 'fold' }, ...kids));
+/** 開いたときは、中身が見える所まで送る。欄より長いときは、見出しを上にそろえる */
+const reveal = (e: Event) => {
+  const el = e.currentTarget as HTMLDetailsElement, room = el.closest('.body')?.clientHeight ?? innerHeight;
+  if (el.open) el.scrollIntoView({ block: el.offsetHeight > room ? 'start' : 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+};
+const fold = (title: string, sub: string, ...kids: (Node | null)[]) => h('details', { ontoggle: reveal }, h('summary', {}, h('span', {}, h('strong', {}, title), sub ? h('small', {}, sub) : null)), h('div', { class: 'fold' }, ...kids));
 const group = (title: string, ...kids: (Node | null)[]) => h('div', { class: 'group' }, h('h4', {}, title), ...kids);
 const hint = (t: string) => h('p', { class: 'hint' }, t);
 
@@ -336,7 +341,7 @@ const stepCut = (): Panel => {
         { v: 'silhouette', t: '絵の形', pic: pic('M8 26c-4-5-4-10 1-12l-1-9 7 5h8l7-5-1 9c5 3 5 8 1 12z') }], 'three'),
       width, height,
       check(syncs, 'はめて飾れるトレイも作る', 'tray')),
-    fold('細かい設定', 'つなぎ目の形、すき間、余白、裏の番号、1層の厚み',
+    fold('細かい設定', 'つなぎ目の形、すき間、余白、裏の番号、ノズルの太さ',
       group('ピース',
         choice(syncs, 'つなぎ目の形', () => S().tab, (v) => store.settings({ tab: v }), [
           { v: 'classic', t: 'まる', pic: pic('M2 22h12c3 0 0-3-1-6a7 7 0 1114 0c-1 3-4 6-1 6h12') },
@@ -470,7 +475,7 @@ const stepSave = (v: SaveView): Panel => {
     const n = info?.colors ?? 0;
     many.hidden = n < 5;
     if (many.hidden) return;
-    many.replaceChildren(h('p', {}, `土台を含めて${n}色使います。一度に使える色が足りないときは、減らしてください。`),
+    many.replaceChildren(h('p', {}, `土台を含めて${n}色使います。一度に使える色が足りないときは、減らせます。近い色にまとめるので、絵の色合いは変わります。`),
       h('div', { class: 'btns' }, ...[5, 4].filter((m) => m < n).map((m) => h('button', { type: 'button', onclick: () => { void limitColors(m); } }, `${m}色に減らす`))));
   });
   const main = save('stl-plates', '印刷用のSTL', '', true);

@@ -26,11 +26,11 @@ export const colorDist = (a: string, b: string) => {
   return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 };
 
-/** 置き換えたときの違和感。黄色が緑になるような色合いの変化は、薄くなるだけの変化より目立つので、遠くみなす */
+/** 置き換えたときの違和感。黄色が緑になるような色合いの変化や、あざやかな色が灰色になる変化は、薄くなるだけの変化より目立つので、遠くみなす */
 const shift = (from: string, to: string) => {
   const p = lab(from), q = lab(to), a = Math.hypot(p[1], p[2]), b = Math.hypot(q[1], q[2]);
   const cos = a && b ? (p[1] * q[1] + p[2] * q[2]) / (a * b) : 1;
-  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) + Math.min(a, b) * Math.max(0, 0.75 - cos) * 1.5;
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) + Math.min(a, b) * Math.max(0, 0.75 - cos) * 1.5 + Math.max(0, a - b - 0.06);
 };
 
 /** 似た色どうしをまとめて max 色まで減らす。weight は面積の割合。戻り値は「元の色 → まとめ先」 */

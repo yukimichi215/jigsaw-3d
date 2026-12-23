@@ -284,6 +284,12 @@ test('色数の上限に合わせて減らすとき、小さくても目立つ�
   }
 });
 
+test('色を減らすとき、赤、青、緑をまとめて灰色にしない', () => {
+  const list: [string, number][] = [['#9e9e9e', 0.3], ['#cccccc', 0.2], ['#e53935', 0.07], ['#1e88e5', 0.07], ['#43a047', 0.07], ['#fdd835', 0.05], ['#212121', 0.05], ['#795548', 0.04], ['#ff8a80', 0.04], ['#80d8ff', 0.04], ['#a5d6a7', 0.03], ['#ffffff', 0.04]];
+  const m = pickColors(list.map(([hex], id) => ({ id, hex })), new Map(list.map(([, v], id) => [id, v])), 5, '#f3efe6');
+  assert.equal(new Set([2, 3, 4].map((id) => m.get(id))).size, 3, '赤、青、緑が別の色のまま');
+});
+
 /** 3MFの全部の部品が、印刷台の内側にあること */
 const onBed = (xml: string, d: Doc, name: string) => {
   const box = new Map<string, number[]>();

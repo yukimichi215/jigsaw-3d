@@ -92,6 +92,63 @@ const jobs = {
       for (const c of colors) assert.ok(got.some((g) => far(g, c) < 24), `${name}：${c} が残っている`);
     }
   },
+  async 細い線の画像() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    // 黒くて細い輪郭線と、少しの赤。小さなJPEG、縮めたPNG、線が1.4〜1.8ドットの絵
+    for (const [name, size, wide, type, quality] of [['輪郭1', 640, 4, 'jpeg', 0.6], ['輪郭2', 640, 4, 'png'], ['細線1', 700, 1.4, 'png'], ['細線2', 900, 1.8, 'png'], ['細線3', 800, 2, 'jpeg', 0.75]]) {
+      const url = await p.evaluate(([S, W, T, Q]) => {
+        const mk = (n) => Object.assign(document.createElement('canvas'), { width: n, height: n }).getContext('2d');
+        const c = mk(2000), z = 2000 / S;
+        c.fillStyle = '#fff'; c.fillRect(0, 0, 2000, 2000); c.fillStyle = '#cc3333'; c.fillRect(200, 1500, 500, 260);
+        c.strokeStyle = '#111'; c.lineWidth = W * z; c.beginPath(); c.arc(1000, 800, 600, 0, 7); c.stroke();
+        const d = mk(S); d.imageSmoothingQuality = 'high'; d.drawImage(c.canvas, 0, 0, S, S);
+        return d.canvas.toDataURL(`image/${T}`, Q);
+      }, [size, wide, type, quality]);
+      await p.setInputFiles('#file', { name: `${name}.${type}`, mimeType: `image/${type}`, buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 60000 });
+      await p.waitForTimeout(200);
+      // 円の上を1周して、線の色が途切れていないかを調べる
+      const { hit, hues } = await p.evaluate(() => {
+        const svg = document.querySelector('.canvas2d'), all = [...svg.querySelectorAll('[data-id]')], first = all[0].getBBox();
+        const box = all.reduce((b, e) => { const q = e.getBBox(); return q.width > b.width ? q : b; }, first);
+        const dark = (f) => [1, 3, 5].every((i) => parseInt(f.slice(i, i + 2), 16) < 110);
+        let hit = 0;
+        for (let a = 0; a < 360; a++) {
+          const ok = [-0.004, -0.002, 0, 0.002, 0.004].some((d) => {
+            const q = new DOMPoint(box.x + box.width * (0.5 + (0.3 + d) * Math.cos((a * Math.PI) / 180)), box.y + box.height * (0.4 + (0.3 + d) * Math.sin((a * Math.PI) / 180)));
+            const top = all.filter((e) => e.isPointInFill(q)).at(-1);
+            return top && dark(top.getAttribute('fill'));
+          });
+          if (ok) hit++;
+        }
+        return { hit, hues: new Set(all.map((e) => e.getAttribute('fill'))).size };
+      });
+      assert.ok(hit >= 356, `${name}：輪郭線がつながっている（${hit}/360）`);
+      assert.ok(hues <= 3, `${name}：余計な色がない（${hues}色）`);
+    }
+  },
+  async 開いた中身とお知らせ() {
+    const p = await open({ viewport: { width: 1280, height: 720 } });
+    await p.click('text=ねこ');
+    await p.waitForSelector('.canvas2d [data-id]');
+    await idle(p);
+    for (const [step, name] of [[2, 'まとめて変える'], [3, '細かい設定']]) {
+      await p.click(`#steps button:nth-child(${step})`);
+      await p.click(`summary:has-text("${name}")`);
+      await p.waitForFunction((n) => {
+        const d = [...document.querySelectorAll('details')].find((e) => e.textContent.includes(n) && e.open), b = d.closest('.body').getBoundingClientRect(), f = d.querySelector('.fold').getBoundingClientRect();
+        return Math.min(b.bottom, f.bottom) - Math.max(b.top, f.top) > 120;
+      }, name, { timeout: 8000 }).catch(() => { throw new Error(`「${name}」を開いても中身が見えない`); });
+    }
+    // 断りのお知らせは、別の絵を開いたら消える
+    await p.setInputFiles('#file', { name: 'だめ.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>') });
+    await p.waitForSelector('#toast:not([hidden])');
+    const said = await p.locator('#toast span').textContent();
+    await p.setInputFiles('#file', { name: '次.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90"><circle cx="45" cy="45" r="30" fill="red"/></svg>') });
+    await p.waitForFunction(() => document.title.startsWith('次'));
+    assert.ok(await p.evaluate((t) => document.querySelector('#toast').hidden || !document.querySelector('#toast').textContent.includes(t), said), '前の断りが残らない');
+    errors.splice(0, errors.length, ...errors.filter((e) => !e.includes('絵が入っていないSVG')));
+  },
   async 描く道具() {
     const p = await open();
     await p.click('text=ねこ');

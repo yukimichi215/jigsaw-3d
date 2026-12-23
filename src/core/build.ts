@@ -54,6 +54,9 @@ const GAP = 0.03;
 /** 色の付いた部分の最小の厚み(mm)。土台と同じ高さや彫り込みの色も、この厚みの色層を持つ */
 const SKIN = 0.6;
 
+/** ピースのふちに残る色のかけらは、この広さ(mm²)より小さく、差し渡しも1.4mmまでなら、となりの色にする */
+const CRUMB = 0.6;
+
 export class Engine {
   private trash: { delete(): void }[] = [];
   private kept: { delete(): void }[] = [];
@@ -96,6 +99,8 @@ export class Engine {
   private union(a: CS[]): CS {
     return a.length === 1 ? a[0] : a.length ? this.t(this.wasm.CrossSection.union(a)) : this.empty();
   }
+  /** 重なりがないとわかっているピースを、1つの断面にまとめる。union より速い */
+  private join(a: CS[]) { return this.cs(a.flatMap((c) => this.rings(c))); }
   private add(a: CS, b: CS) { return this.t(a.add(b)); }
   private sub(a: CS, b: CS) { return this.t(a.subtract(b)); }
   private and(a: CS, b: CS) { return this.t(a.intersect(b)); }
@@ -324,11 +329,11 @@ export class Engine {
   /** 細い線が分割線に沿うと、両側に残る幅が狭すぎて印刷できない。そこだけピースの内側へ太らせて、線をつなげる */
   private mendLines(s: Settings, map: Map<number, CS>, pieces: CS[]): Map<number, CS> {
     if (!s.thicken || [...map.values()].reduce((q, c) => q + c.numVert(), 0) > 60000) return map;
-    const inside = this.union(pieces), least = s.nozzle * 0.95, reach = s.gap / 2 + s.nozzle * 0.5;
+    const slender = pieces.map((p) => this.simple(p, 0.005)), inside = this.join(slender), least = s.nozzle * 0.95, reach = s.gap / 2 + s.nozzle * 0.5;
     const open = (c: CS, r: number) => this.grow(this.simple(this.grow(c, -r), 0.004), r);
     // 分割線の近くだけを調べる。外側の帯は、切り口で線が細く見えないようにするための余白
     const b = inside.bounds(), sheet = this.cs([[b.min[0] - 1, b.min[1] - 1, b.max[0] + 1, b.min[1] - 1, b.max[0] + 1, b.max[1] + 1, b.min[0] - 1, b.max[1] + 1]]);
-    const rough = this.simple(inside, 0.03), band = this.sub(sheet, this.grow(rough, -1.5, 'Miter')), wide = this.sub(sheet, this.grow(rough, -3, 'Miter'));
+    const rough = pieces.map((p) => this.simple(p, 0.03)), away = (d: number) => this.sub(sheet, this.join(rough.map((p) => this.grow(p, -d, 'Miter')))), band = away(1.5), wide = away(3);
     const part = new Map([...map].map(([id, c]) => [id, this.and(c, wide)]));
     const lines = new Map<number, CS>(), slim = s.gap / 2 + least;
     for (const [id, c] of part) {
@@ -458,7 +463,7 @@ export class Engine {
       // 面積の合計だけでは、重なりと欠けが打ち消し合って見逃す。重なりは直接調べる
       overlap = frags.reduce((q, f) => q + f.area(), 0) - this.union(frags).area();
       cutArea = frags.reduce((q, f) => q + f.area(), 0) / board.area();
-      shrunk = frags.map((f) => this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY)).filter((f) => f.area() > 1);
+      shrunk = frags.map((f) => this.simple(this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY), 0.004)).filter((f) => f.area() > 1);
       split = shrunk.filter((f) => outers(f).length > 1).length;
     }
     const pieces = shrunk
@@ -618,6 +623,24 @@ export class Engine {
       const mine = this.and(p, c);
       return mine.isEmpty() ? mine : this.and(this.grow(this.simple(this.grow(mine, -r, 'Miter'), 0.003), r + 0.003, 'Miter'), mine);
     }));
+    // 切れ目のわきに少しだけ残った色のかけらは、印刷しても粒にしかならない。となりの色に渡す
+    let core: CS | null = null;
+    const own = out.map((l, k) => l.map((c, j) => {
+      const bits = c.isEmpty() ? [] : this.rings(c).filter((q) => { const a = area(q), b = bounds([q]); return a > 0 && a < CRUMB && Math.hypot(b[2] - b[0], b[3] - b[1]) < 1.4; });
+      if (!bits.length) return c;
+      core ??= this.grow(p, -0.05);
+      const edge = bits.filter((q) => { const b = this.cs([q]); return this.sub(b, core!).area() > 0.004; });
+      if (!edge.length) return c;
+      // 細い線の切れ端は、消すと線が途切れて見えるので残す。広い形の端と、線でもごく短い粒だけを対象にする
+      const b = bounds(edge), near = this.and(local[k][j], this.cs([[b[0] - 2, b[1] - 2, b[2] + 2, b[1] - 2, b[2] + 2, b[3] + 2, b[0] - 2, b[3] + 2]]));
+      const fat = this.grow(this.simple(this.grow(near, -r * 2.7, 'Miter'), 0.01), r * 2.7 + 0.02, 'Miter'), drop = edge.filter((q) => { const e = this.cs([q]), v = bounds([q]); return (e.area() < CRUMB / 3 && Math.hypot(v[2] - v[0], v[3] - v[1]) < 0.9) || this.and(e, fat).area() > e.area() * 0.5; });
+      return drop.length ? this.sub(c, this.grow(this.cs(drop), 0.002, 'Miter')) : c;
+    }));
+    // いちばん上の段に、ノズルの太さほどの粒しかないと、印刷しても何もない層になる。その段は立てない
+    for (let k = own.length - 1; k > 0 && own[k].every((c) => c.isEmpty() || this.rings(c).every((q) => area(q) < CRUMB / 3)); k--) own[k] = own[k].map(() => this.empty());
+    const was = out.map((l) => [...l]);
+    // 渡す相手がないとき（ピースのほとんどがかけらのとき）は、そのままにする
+    if (own.flat().some((c) => c.area() > CRUMB)) own.forEach((l, k) => { out[k] = l; });
     let left = this.sub(p, this.union(out.flat()));
     for (let pass = 0; pass < 2 && left.area() > 0.001; pass++) for (let k = out.length - 1; k >= 0; k--) for (let j = 0; j < out[k].length; j++) {
       if (out[k][j].isEmpty() || left.isEmpty()) continue;
@@ -626,6 +649,11 @@ export class Engine {
       out[k][j] = this.union([out[k][j], this.and(this.grow(more, 0.004, 'Miter'), p)]);
       left = this.sub(left, more);
     }
+    // 近くに受け取る色がなかったかけらは、もとの色に戻す
+    if (left.area() > 0.001) out.forEach((l, k) => l.forEach((c, j) => {
+      const back = this.and(left, was[k][j]);
+      if (!back.isEmpty()) out[k][j] = this.add(c, back);
+    }));
     return out;
   }
 
@@ -786,7 +814,7 @@ export class Engine {
   /** できあがりの立体と元の絵を色ごとに比べ、近くに同じ色が残っていない部分を求める */
   private vanished(doc: Doc, plan: Plan): CS {
     const { nozzle, gap } = doc.settings, H = plan.layout.height, { scale, ox, oy } = plan.layout, cuts = this.getCuts(doc, plan);
-    const { before } = this.colorRegions(doc, plan.layout), inside = this.union(plan.pieces), out: Ring[] = [];
+    const { before } = this.colorRegions(doc, plan.layout), inside = this.join(plan.pieces.map((p) => this.simple(p, 0.005))), out: Ring[] = [];
     for (const [id, c] of before) {
       const left = this.cs(cuts.flatMap((q) => q.parts.filter((p) => p.color === id).flatMap((p) => p.slabs[0].loops)).map((r) => r.map((v, i) => (i % 2 ? H - v : v))));
       // 細い線や点は少しの途切れでも目につくので細かく調べる。広い形は、ふちがわずかに削れるだけなら数えない
@@ -810,7 +838,7 @@ export class Engine {
 
   /** どのとなりとも引っかからないピース。となりから離す向きに少し動かしてみて、ぶつからない向きがあれば外れるとみなす */
   private loosePieces(plan: Plan): number[] {
-    const list = plan.pieces, boxes = list.map(box), held = new Uint8Array(list.length);
+    const list = plan.pieces.map((p) => this.simple(p, 0.02)), boxes = list.map(box), held = new Uint8Array(list.length);
     if (list.length < 2) return [];
     list.forEach((p, i) => {
       this.progress('ピースのかみ合いを調べています', i / list.length);

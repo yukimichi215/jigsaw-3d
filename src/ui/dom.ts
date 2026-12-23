@@ -58,6 +58,9 @@ export const toast = (msg: string, action?: { label: string; run: () => void }, 
   if (ms) toastTimer = window.setTimeout(() => { el.hidden = true; }, ms);
 };
 
+/** 残っているお知らせを消す */
+export const hush = () => { clearTimeout(toastTimer); document.getElementById('toast')!.hidden = true; };
+
 export const download = (name: string, data: BlobPart, mime: string) => {
   const url = URL.createObjectURL(new Blob([data], { type: mime }));
   const a = h('a', { href: url, download: name });

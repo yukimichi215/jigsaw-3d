@@ -3,7 +3,7 @@ import { bounds } from '../core/geom.ts';
 import { DEFAULTS, type Color, type Doc, type Settings, type Shape } from '../core/types.ts';
 import { importSvg, ImportError, type Imported } from '../svg/import.ts';
 import { importPhoto } from '../svg/photo.ts';
-import { toast } from './dom.ts';
+import { hush, toast } from './dom.ts';
 import { engine } from './engine.ts';
 import { store } from './store.ts';
 
@@ -61,6 +61,7 @@ const openArt = async (r: Imported, name: string) => {
   const base = fresh();
   colors = autoHeights({ shapes, colors }, 'front', base.layer);
   const prev = store.doc;
+  hush();
   store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) } }));
   store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'fill', notes, prev });
   if (!notes.length) announce(name, prev);
@@ -105,6 +106,7 @@ export const openBlank = () => {
     { id: 1, hex: '#2f6fb5', height: 0.6 }, { id: 2, hex: '#f2b632', height: 1.2 }, { id: 3, hex: '#d8453a', height: 1.8 }, { id: 4, hex: '#2a2a30', height: 2.4 },
   ];
   const prev = store.doc;
+  hush();
   store.open(sized({ name: 'パズル', artW: 1000, artH: 750, shapes: [], colors, settings: fresh() }));
   store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'brush', drawing: true, color: 1 });
   announce('白い板', prev);
@@ -159,6 +161,7 @@ export const LIMITS = {
 
 export const openProject = (text: string) => {
   const d = parseProject(text), prev = store.doc;
+  hush();
   store.open(d);
   store.setUi({ step: 2, view: wide() ? 'both' : '2d' });
   announce(d.name, prev);
