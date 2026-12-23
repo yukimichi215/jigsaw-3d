@@ -1,0 +1,94 @@
+import type { Doc, LayoutResult, Settings } from '../core/types.ts';
+
+export type Tool = 'select' | 'fill' | 'brush' | 'erase' | 'rect' | 'ellipse' | 'text';
+export type View = '2d' | '3d' | 'both';
+export type Step = 1 | 2 | 3 | 4;
+
+export interface Ui {
+  step: Step;
+  view: View;
+  tool: Tool;
+  color: number | null;
+  selection: number[];
+  /** 筆の太さ、文字の大きさ(mm) */
+  brush: number;
+  textSize: number;
+  text: string;
+  font: string;
+  bold: boolean;
+  fillScope: 'part' | 'shape' | 'color';
+  notes: string[];
+}
+
+type Listener = () => void;
+
+class Store {
+  doc: Doc | null = null;
+  layout: LayoutResult | null = null;
+  ui: Ui = {
+    step: 1, view: '2d', tool: 'fill', color: null, selection: [], brush: 4, textSize: 16,
+    text: 'なまえ', font: 'round', bold: true, fillScope: 'part', notes: [],
+  };
+  private past: Doc[] = [];
+  private future: Doc[] = [];
+  private tag = '';
+  private tagTime = 0;
+  /** 絵を開くたびに増える番号 */
+  session = 0;
+  private subs: Listener[] = [];
+  private queued = false;
+
+  on(f: Listener) { this.subs.push(f); }
+  emit() {
+    if (this.queued) return;
+    this.queued = true;
+    queueMicrotask(() => { this.queued = false; for (const f of this.subs) f(); });
+  }
+
+  /** 新しい絵を開く。取り消しの記録は消える */
+  open(doc: Doc | null) {
+    this.session++;
+    this.doc = doc;
+    this.past = [];
+    this.future = [];
+    this.layout = null;
+    this.ui = { ...this.ui, selection: [], color: doc?.colors[0]?.id ?? null, notes: [] };
+    this.emit();
+  }
+  /** 変更を記録する。tag が同じ変更が続くあいだは、1回の取り消しで戻せる */
+  commit(doc: Doc, tag = '') {
+    if (!this.doc) return;
+    const now = performance.now();
+    if (!tag || tag !== this.tag || now - this.tagTime > 1200) {
+      this.past.push(this.doc);
+      if (this.past.length > 80) this.past.shift();
+    }
+    this.tag = tag;
+    this.tagTime = now;
+    this.future = [];
+    this.set(doc);
+  }
+  set(doc: Doc) {
+    this.doc = doc;
+    const ids = new Set(doc.shapes.map((s) => s.id));
+    this.ui.selection = this.ui.selection.filter((i) => ids.has(i));
+    if (this.ui.color === null || !doc.colors.some((c) => c.id === this.ui.color)) this.ui.color = doc.colors[0]?.id ?? null;
+    this.emit();
+  }
+  settings(p: Partial<Settings>) {
+    if (this.doc) this.commit({ ...this.doc, settings: { ...this.doc.settings, ...p } }, 'set:' + Object.keys(p).join());
+  }
+  setUi(p: Partial<Ui>) { Object.assign(this.ui, p); this.emit(); }
+  get canUndo() { return this.past.length > 0; }
+  get canRedo() { return this.future.length > 0; }
+  undo() {
+    const d = this.past.pop();
+    if (d && this.doc) { this.future.push(this.doc); this.tag = ''; this.set(d); }
+  }
+  redo() {
+    const d = this.future.pop();
+    if (d && this.doc) { this.past.push(this.doc); this.tag = ''; this.set(d); }
+  }
+}
+export const store = new Store();
+export const nextId = (list: { id: number }[]) => list.reduce((m, s) => Math.max(m, s.id), 0) + 1;

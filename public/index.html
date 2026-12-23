@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="SVGの絵から、3Dプリンターで印刷できるジグソーパズルを作ります">
+<meta name="theme-color" content="#12473f">
+<title>ジグソー工房 - SVGから3Dプリント用パズルを作る</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <h1><img src="icon.svg" alt="" width="28" height="28"><span>ジグソー工房</span></h1>
+  <nav id="steps" aria-label="作る手順"></nav>
+  <div id="menu"></div>
+</header>
+<main>
+  <div id="stage"></div>
+  <aside id="panel" aria-label="設定"></aside>
+</main>
+<div id="drop" hidden><p>ここに離すと開きます</p></div>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="file" accept=".svg,.svgz,.json,image/svg+xml,application/json" hidden>
+<noscript>このツールを使うには、ブラウザーのJavaScriptを有効にしてください。</noscript>
+<script type="module" src="main.js"></script>
+</body>
+</html>

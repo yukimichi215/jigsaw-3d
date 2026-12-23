@@ -1,0 +1,152 @@
+// 実際の画面をひと通り操作して確かめる。先に npm start で起動しておく。
+// ブラウザーの自動操作には、この環境に入っている playwright を使う（このツールの部品には含めていない）。
+import { createRequire } from 'node:module';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const { chromium } = createRequire(import.meta.url)('playwright');
+
+const OUT = process.env.OUT ?? '/tmp/ui-check', URL_ = process.env.APP ?? 'http://localhost:5173/';
+await mkdir(OUT, { recursive: true });
+const browser = await chromium.launch({ env: { ...process.env, LC_ALL: 'C.UTF-8' }, args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader'] });
+const errors = [];
+const open = async (opt = {}) => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true, ...opt });
+  const p = await ctx.newPage();
+  p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  p.on('pageerror', (e) => errors.push(e.message));
+  p.on('request', (r) => { if (!r.url().startsWith(URL_) && !/^(blob|data):/.test(r.url())) errors.push('外部への通信: ' + r.url()); });
+  await p.goto(URL_);
+  return p;
+};
+const step = (p, n) => p.click(`#steps button:nth-child(${n})`);
+const count = (p) => p.locator('.canvas2d [data-id]').count();
+const idle = async (p) => { await p.waitForTimeout(350); await p.waitForFunction(() => document.querySelector('.busy-mark').hidden, null, { timeout: 60000 }); };
+const save = async (p, label) => {
+  const [d] = await Promise.all([p.waitForEvent('download', { timeout: 60000 }), p.click(`button.save:has(strong:text-is("${label}"))`)]);
+  const f = `${OUT}/${d.suggestedFilename()}`;
+  await d.saveAs(f);
+  return { name: d.suggestedFilename(), data: await readFile(f) };
+};
+
+const jobs = {
+  async 描く道具() {
+    const p = await open();
+    await p.click('text=ねこ');
+    await p.waitForSelector('.canvas2d [data-id]');
+    await idle(p);
+    const n0 = await count(p), box = await p.locator('.canvas2d').boundingBox();
+    const at = (x, y) => [box.x + box.width * x, box.y + box.height * y];
+    const drag = async (a, b) => { await p.mouse.move(...at(...a)); await p.mouse.down(); await p.mouse.move(...at((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 0.03)); await p.mouse.move(...at(...b)); await p.mouse.up(); await p.waitForTimeout(250); };
+    await p.click('.tools button:has-text("筆")');
+    await drag([0.3, 0.45], [0.5, 0.5]);
+    assert.equal(await count(p), n0 + 1, '筆');
+    await p.click('.tools button:has-text("消す")');
+    await drag([0.6, 0.45], [0.75, 0.5]);
+    await p.click('.tools button:has-text("四角")');
+    await drag([0.3, 0.55], [0.4, 0.6]);
+    await p.click('.tools button:has-text("まる")');
+    await drag([0.7, 0.55], [0.8, 0.62]);
+    assert.equal(await count(p), n0 + 4, '消す・四角・まる');
+    await p.click('.tools button:has-text("文字")');
+    await p.fill('.options input[type=text]', 'たま');
+    await p.mouse.click(...at(0.5, 0.6));
+    await p.waitForTimeout(400);
+    assert.equal(await count(p), n0 + 5, '文字');
+    assert.equal(await p.locator('.selbox').count(), 2, '置いた文字が選ばれる');
+    await drag([0.5, 0.6], [0.55, 0.52]);
+    await p.keyboard.press('Control+d');
+    assert.equal(await count(p), n0 + 6, '複製');
+    await p.keyboard.press('Delete');
+    assert.equal(await count(p), n0 + 5, '削除');
+    await idle(p);
+    await p.screenshot({ path: `${OUT}/draw.png` });
+    for (let i = 0; i < 12; i++) await p.keyboard.press('Control+z');
+    assert.equal(await count(p), n0, '元に戻す');
+    await p.click('.tools button:has-text("塗る")');
+    await p.locator('.swatch').nth(1).click();
+    await p.mouse.click(...at(0.2, 0.35));
+    await p.waitForTimeout(200);
+    await p.reload();
+    await p.waitForTimeout(300);
+  },
+  async 保存() {
+    const p = await open();
+    await p.click('text=ロケット');
+    await p.waitForSelector('.canvas2d [data-id]');
+    await step(p, 3);
+    await p.click('button:has-text("ばらばら")');
+    await p.click('button:has-text("ハート")');
+    await p.click('button:has-text("ちがう分け方にする")');
+    await idle(p);
+    await p.screenshot({ path: `${OUT}/cut.png` });
+    await step(p, 4);
+    await p.waitForSelector('.verdict', { timeout: 60000 });
+    await p.click('button:has-text("印刷台に並べた形")');
+    await idle(p);
+    await p.waitForTimeout(700);
+    await p.screenshot({ path: `${OUT}/plates.png` });
+    for (const d of await p.locator('#panel details').all()) await d.locator('> summary').click();
+    for (const l of ['印刷用のSTL', '色つきの3MF', 'はめ合いテスト', '色別のSTL', 'ピース別のSTL', '組み立てた形のSTL', 'トレイだけ', '作業ファイル']) {
+      const f = await save(p, l);
+      assert.ok(f.data.length > 500, l);
+      console.log('   ', f.name, (f.data.length / 1024).toFixed(0) + 'KB');
+      if (l === '作業ファイル') {
+        await p.setInputFiles('#file', { name: 'x.json', mimeType: 'application/json', buffer: f.data });
+        await p.waitForTimeout(500);
+        assert.equal(await p.locator('#steps [aria-current]').textContent(), '色と高さ');
+      }
+    }
+    await p.locator('#panel').evaluate((e) => { e.scrollTop = 0; });
+    await p.waitForTimeout(1200);
+    await p.reload();
+    await p.waitForSelector('.canvas2d [data-id]', { timeout: 5000 });
+  },
+  async いろいろなSVG() {
+    const p = await open();
+    await p.setInputFiles('#file', 'test/svg/mixed.svg');
+    await p.waitForSelector('.canvas2d [data-id]');
+    await idle(p);
+    assert.equal(await p.evaluate(() => window.HACKED), undefined, 'SVG内のプログラムが動かない');
+    await p.screenshot({ path: `${OUT}/mixed.png` });
+    for (const [name, body] of [['a.svg', 'こわれた'], ['b.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"/>'], ['c.png', 'x'], ['d.json', '{"kind":"jigsaw-3d","doc":{"shapes":[{"rings":[["x"]]}],"colors":[]}}']]) {
+      await p.setInputFiles('#file', { name, mimeType: 'text/plain', buffer: Buffer.from(body) });
+      await p.waitForTimeout(400);
+      const t = await p.locator('#toast').textContent();
+      assert.ok(/ください/.test(t), `${name}: ${t}`);
+    }
+    errors.length = 0; // 読めないファイルの記録は想定どおり
+    // 図形の多い絵
+    let s = '';
+    for (let i = 0; i < 3000; i++) s += `<circle cx="${(i * 37) % 800}" cy="${(i * 91) % 600}" r="${6 + (i % 20)}" fill="hsl(${(i * 53) % 360} 60% ${30 + (i % 5) * 12}%)"/>`;
+    const t = Date.now();
+    await p.setInputFiles('#file', { name: 'many.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600">${s}</svg>`) });
+    await p.waitForFunction(() => document.querySelectorAll('.canvas2d [data-id]').length > 1000, null, { timeout: 60000 });
+    await idle(p);
+    console.log('    図形3000個', Date.now() - t, 'ms');
+    await p.screenshot({ path: `${OUT}/many.png` });
+  },
+  async スマートフォン() {
+    const p = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+    await p.screenshot({ path: `${OUT}/m1.png` });
+    await p.tap('text=さかな');
+    await p.waitForSelector('.canvas2d [data-id]');
+    await idle(p);
+    await p.screenshot({ path: `${OUT}/m2.png` });
+    await step(p, 3);
+    await p.tap('button:has-text("絵の形")');
+    await idle(p);
+    await p.screenshot({ path: `${OUT}/m3.png` });
+    await step(p, 4);
+    await p.waitForSelector('.verdict', { timeout: 60000 });
+    await idle(p);
+    await p.screenshot({ path: `${OUT}/m4.png` });
+    assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '横にはみ出さない');
+  },
+};
+const only = process.argv.slice(2);
+const results = await Promise.all(Object.entries(jobs).filter(([k]) => !only.length || only.includes(k)).map(async ([k, f]) => {
+  try { await f(); return `OK  ${k}`; } catch (e) { process.exitCode = 1; return `NG  ${k}: ${e.message.slice(0, 600)}`; }
+}));
+console.log(results.join('\n'));
+if (errors.length) { console.log('画面のエラー:\n' + [...new Set(errors)].join('\n')); process.exitCode = 1; }
+await browser.close();

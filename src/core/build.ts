@@ -170,7 +170,8 @@ export class Engine {
     let covered = this.cs([]);
     const by = new Map<number, CS[]>();
     for (const b of batches) {
-      const all = this.cs(b.rings, 'NonZero');
+      // 間引きはここで1度だけ行う。色ごとに間引くと、境目に細かいすき間ができる
+      const all = this.simple(this.cs(b.rings, 'NonZero'), 0.015);
       if (b.color !== null) {
         const seen = this.sub(all, covered);
         if (!seen.isEmpty()) by.set(b.color, [...(by.get(b.color) ?? []), seen]);
@@ -181,7 +182,7 @@ export class Engine {
     const half = s.nozzle / 2;
     const extra: { id: number; section: CS }[] = [];
     for (const [id, list] of by) {
-      let c = this.simple(this.union(list), 0.015);
+      const c = this.union(list);
       const wide = this.grow(this.grow(c, -half * 0.95), half * 0.95);
       const narrow = this.sub(c, this.grow(wide, 0.03));
       // 色どうしの境目にできる、ごく細いくずは数えない
@@ -221,10 +222,11 @@ export class Engine {
       let sec: CS;
       if (i === order.length - 1) sec = board;
       else {
-        const raw = this.union([acc, ...list.map((l) => l.section)]);
-        const open = this.grow(this.grow(raw, -e * 0.6), e * 0.6);
-        const closed = this.grow(this.grow(open, e), -e);
-        sec = this.simple(this.and(this.union([closed, acc]), board), 0.012);
+        // 印刷できない細かなくずを落とす。角は丸めずに残す
+        const own = list.map((l) => this.and(l.section, this.grow(this.grow(l.section, -0.1), 0.16)));
+        const raw = this.union([acc, ...own]);
+        const gaps = this.sub(this.grow(this.grow(raw, e), -e), this.grow(raw, 0.01)).decompose().filter((g) => (this.t(g), g.area() > 0.03));
+        sec = gaps.length ? this.and(this.union([raw, ...gaps.map((g) => this.grow(g, 0.02))]), board) : raw;
       }
       acc = sec;
       above.push({ top: z, section: sec, list });
@@ -567,12 +569,12 @@ export class Engine {
     const STL = 'model/stl', ZIP = 'application/zip';
     try {
       if (kind === 'stl-fit') return { name: 'はめ合いテスト.stl', data: this.fitTest(doc.settings), mime: STL };
-      const plan = this.getPlan(doc);
+      const plan = this.getPlan(doc), s = doc.settings;
       if (kind === '3mf' || kind === 'stl-colors') return await this.exportColors(doc, plan, kind, name);
       const solid = this.getSolids(doc);
       const still = (m: Mesh): Placed => ({ mesh: m, dx: 0, dy: 0 });
       const n3 = (i: number) => String(i + 1).padStart(3, '0');
-      const tray = solid.tray ? [{ name: `${name}_トレイ.stl`, data: stl([still(solid.tray)]) }] : [];
+      const tray = solid.tray ? [{ name: `${name}_トレイ.stl`, data: stl([{ mesh: solid.tray, dx: s.trayWall + 5, dy: s.trayWall + 5 }]) }] : [];
       if (kind === 'stl-tray') {
         if (!tray.length) throw new Error('トレイを作る設定になっていません');
         return { ...tray[0], mime: STL };
