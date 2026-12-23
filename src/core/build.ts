@@ -1,6 +1,6 @@
 import type { CrossSection, ManifoldToplevel } from '../../vendor/manifold/manifold.d.ts';
 import { boardRing } from './board.ts';
-import { mergeColors } from './color.ts';
+import { mergeColors, pickColors } from './color.ts';
 import { makeCells } from './cut.ts';
 import { digitRings } from './digits.ts';
 import { auditStl, stl, threeMF, type Audit, type ColoredItem, type Mesh, type Placed } from './formats.ts';
@@ -56,7 +56,7 @@ export class Engine {
   private solids: { pieces: Mesh[]; tray: Mesh | null; volumes: number[]; trayVolume: number; audits: Audit[] } | null = null;
   private cuts: PieceCut[] | null = null;
   private regionKey: unknown[] = [];
-  private regions: { map: Map<number, CS>; lost: Map<number, number>; thin: { id: number; section: CS }[]; raw: CS } | null = null;
+  private regions: { map: Map<number, CS>; before: Map<number, CS>; lost: Map<number, number>; thin: { id: number; section: CS }[]; raw: CS } | null = null;
   private regionKept: { delete(): void }[] = [];
   private wasm: ManifoldToplevel;
 
@@ -129,8 +129,8 @@ export class Engine {
     } finally { this.sweep(); }
   }
 
-  /** 似た色をまとめて、指定の数まで減らす。戻り値は「元の色 → まとめ先」 */
-  reduce(doc: Pick<Doc, 'shapes' | 'colors'>, max: number): Map<number, number> {
+  /** 似た色をまとめて、指定の数まで減らす。戻り値は「元の色 → まとめ先」。base があれば、土台の色も1色に数える */
+  reduce(doc: Pick<Doc, 'shapes' | 'colors'>, max: number, base?: string): Map<number, number> {
     const weight = new Map<number, number>();
     let total = 0;
     for (const s of doc.shapes) {
@@ -140,7 +140,7 @@ export class Engine {
       total += a;
     }
     for (const [k, v] of weight) weight.set(k, v / (total || 1));
-    return mergeColors(doc.colors, weight, max);
+    return base ? pickColors(doc.colors, weight, max, base) : mergeColors(doc.colors, weight, max);
   }
 
   private place(doc: Doc, board: Box) {
@@ -233,7 +233,15 @@ export class Engine {
       out.set(id, c);
     }
     this.keepLongest(thinParts, 8000);
-    if (s.thicken) for (const { id, section } of thinParts) extra.push({ id, section: this.simple(this.grow(section, half * 0.8), fine) });
+    // もとの太さに応じて太らせる量を変える。一律に太らせると、線と線のすき間まで埋まりやすい
+    const open = (c: CS, r: number) => this.grow(this.simple(this.grow(c, -r, 'Miter'), 0.01), r + 0.01, 'Miter');
+    if (s.thicken) for (const { id, section } of thinParts) {
+      const mid = open(section, half * 0.25), thick = open(section, half * 0.6);
+      extra.push({ id, section: this.simple(this.union([
+        this.grow(this.sub(section, mid), half * 0.8), this.grow(this.sub(this.and(section, mid), thick), half * 0.75), this.grow(this.and(section, thick), half * 0.4),
+      ]), fine) });
+    }
+    const before = new Map(out);
     const raw = this.tidy(this.union([...out.values()]));
     // 太らせた線を重ねる。線どうしが重なるところは、あとの色を優先する
     if (extra.length) {
@@ -250,9 +258,9 @@ export class Engine {
         out.set(id, mine ? this.add(rest, mine) : rest);
       }
     }
-    this.regionKept = this.sweep(new Set<unknown>([...out.values(), ...thinParts.map((t) => t.section), raw]));
+    this.regionKept = this.sweep(new Set<unknown>([...out.values(), ...before.values(), ...thinParts.map((t) => t.section), raw]));
     this.regionKey = key;
-    this.regions = { map: out, lost, thin: thinParts, raw };
+    this.regions = { map: out, before, lost, thin: thinParts, raw };
     return this.regions;
   }
 
@@ -339,7 +347,7 @@ export class Engine {
       board = this.cs([ring]);
       pos = this.place(doc, bounds([ring]));
     }
-    const { map, lost, thin: narrow, raw } = this.colorRegions(doc, pos);
+    const { map, before, lost, thin: narrow, raw } = this.colorRegions(doc, pos);
     this.progress('ピースに分けています', 0);
     const boardRings = this.rings(board);
     const edge = boardRings.map((r) => thin([...r, r[0], r[1]], 0.08).slice(0, -2));
@@ -379,6 +387,11 @@ export class Engine {
       const now = this.union(tiers.flatMap((t) => t.colors.filter((c) => c.id === n.id).map((c) => c.section)));
       return this.sub(this.and(n.section, board), this.grow(now, 0.03, 'Miter'));
     });
+    // 太らせた線の間にあったすき間のように、太らせる前はあったのに、近くに同じ色がまったく残っていない部分
+    if ([...before.values()].reduce((q, c) => q + c.numVert(), 0) < 60000) for (const [id, c] of [...before, [-1, bare] as const]) {
+      const now = this.union(tiers.flatMap((t) => t.colors.filter((q) => q.id === id).map((q) => q.section)));
+      missing.push(this.sub(this.and(c, board), this.grow(now, half + 0.1, 'Miter')));
+    }
     const crushed = this.grow(this.simple(this.grow(this.union(missing), -0.04, 'Miter'), 0.01), 0.04, 'Miter');
 
     const layout: LayoutResult = {
@@ -710,6 +723,7 @@ export class Engine {
         checks, pieceCount: plan.pieces.length, plates: arr.plates,
         volume: solid.volumes.reduce((a, b) => a + b, 0), trayVolume: solid.trayVolume,
         size: [plan.layout.width, plan.layout.height, plan.tiers.at(-1)!.top], minPiece, swaps,
+        colors: new Set([s.baseHex, ...plan.tiers.flatMap((t) => t.colors.filter((c) => c.id !== -1 && c.section.area() > 0.05).map((c) => doc.colors.find((q) => q.id === c.id)?.hex ?? s.baseHex))].map((q) => q.toLowerCase())).size,
       };
     } finally { this.sweep(); }
   }
@@ -770,27 +784,48 @@ export class Engine {
   }
 
   private async exportColors(doc: Doc, plan: Plan, kind: '3mf-prusa' | '3mf-bambu' | 'stl-colors', name: string): Promise<ExportFile> {
-    const colors = [{ id: -1, name: '土台', hex: doc.settings.baseHex }, ...doc.colors.map((c, i) => ({ id: c.id, name: `色${i + 1}`, hex: c.hex }))];
-    const at = new Map(colors.map((c, i) => [c.id, i]));
-    const arr = this.arrange(doc, plan);
-    // 印刷台が複数になるときは、横に並べて置く
-    const gapX = doc.settings.bedW + 30;
-    const cuts = this.getCuts(doc, plan);
-    const items: ColoredItem[] = cuts.map((cut, i) => ({
-      name: `ピース${i + 1}`,
-      parts: byColor(cut.parts).map(([color, list]) => ({ color: at.get(color)!, mesh: join(list.map((q) => this.mesh(q))) })),
-      dx: arr.offset[i].dx + arr.offset[i].plate * gapX, dy: arr.offset[i].dy,
-    }));
+    const s = doc.settings, arr = this.arrange(doc, plan), cuts = this.getCuts(doc, plan);
+    // 実際に使う色だけに、1から順に番号を付ける。同じ色は1つにまとめ、プリンターの色の枠を無駄にしない
+    const used = new Set(cuts.flatMap((c) => c.parts.map((q) => q.color)));
+    const colors: { name: string; hex: string }[] = [], at = new Map<number, number>();
+    for (const c of [{ id: -1, name: '土台', hex: s.baseHex }, ...doc.colors.map((q, i) => ({ id: q.id, name: `色${i + 1}`, hex: q.hex }))]) {
+      if (c.id !== -1 && !used.has(c.id)) continue;
+      let k = colors.findIndex((q) => q.hex.toLowerCase() === c.hex.toLowerCase());
+      if (k < 0) k = colors.push(c) - 1;
+      at.set(c.id, k);
+    }
+    const items: ColoredItem[] = cuts.map((cut, i) => {
+      const by = new Map<number, Mesh[]>();
+      for (const q of cut.parts) by.set(at.get(q.color)!, [...(by.get(at.get(q.color)!) ?? []), this.mesh(q.slabs)]);
+      return { name: `ピース${i + 1}`, parts: [...by].map(([color, list]) => ({ color, mesh: join(list) })), dx: arr.offset[i].dx, dy: arr.offset[i].dy };
+    });
+    const onPlate = (p: number) => items.filter((_, i) => arr.offset[i].plate === p);
     if (kind !== 'stl-colors') {
-      const flavor = kind === '3mf-prusa' ? 'prusa' : 'bambu';
-      const solid = this.getSolids(doc);
-      if (solid.tray) items.push({ name: 'トレイ', parts: [{ color: 0, mesh: solid.tray }], dx: arr.plates * gapX + 10, dy: 10 });
-      return { name: `${name}_${flavor === 'prusa' ? 'PrusaSlicer' : 'BambuStudio'}用.3mf`, data: await threeMF(items, colors, doc.name, flavor), mime: 'model/3mf' };
+      const flavor = kind === '3mf-prusa' ? 'prusa' : 'bambu', tail = `${flavor === 'prusa' ? 'PrusaSlicer' : 'BambuStudio'}用`;
+      // 印刷台の外に置かれるものが出ないよう、印刷台ごとに1つのファイルにする
+      const files: { name: string; data: Uint8Array<ArrayBuffer> }[] = [];
+      for (let p = 0; p < arr.plates; p++) {
+        files.push({ name: `${name}_${arr.plates > 1 ? `${p + 1}枚目_` : ''}${tail}.3mf`, data: await threeMF(onPlate(p), colors, doc.name, flavor) });
+      }
+      const { tray } = this.getSolids(doc);
+      if (tray) {
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (let i = 0; i < tray.verts.length; i += 3) {
+          x0 = Math.min(x0, tray.verts[i]); x1 = Math.max(x1, tray.verts[i]);
+          y0 = Math.min(y0, tray.verts[i + 1]); y1 = Math.max(y1, tray.verts[i + 1]);
+        }
+        // 印刷台の中央に置く。そのままでは載らず、90度回せば載るときは回す
+        const turn = (x1 - x0 > s.bedW || y1 - y0 > s.bedD) && x1 - x0 <= s.bedD && y1 - y0 <= s.bedW;
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+        const place = turn ? { turn, dx: s.bedW / 2 + cy, dy: s.bedD / 2 - cx } : { dx: s.bedW / 2 - cx, dy: s.bedD / 2 - cy };
+        files.push({ name: `${name}_トレイ_${tail}.3mf`, data: await threeMF([{ name: 'トレイ', parts: [{ color: 0, mesh: tray }], ...place }], colors, `${doc.name} トレイ`, flavor) });
+      }
+      if (files.length === 1) return { ...files[0], mime: 'model/3mf' };
+      return { name: `${name}_${tail}3MF.zip`, data: await zip(files), mime: 'application/zip' };
     }
     const files = [];
     for (let p = 0; p < arr.plates; p++) for (const [k, c] of colors.entries()) {
-      const placed = items.flatMap((it, i) => (arr.offset[i].plate !== p ? [] :
-        it.parts.filter((q) => q.color === k).map((q) => ({ mesh: q.mesh, dx: arr.offset[i].dx, dy: arr.offset[i].dy }))));
+      const placed = onPlate(p).flatMap((it) => it.parts.filter((q) => q.color === k).map((q) => ({ mesh: q.mesh, dx: it.dx, dy: it.dy })));
       if (placed.length) files.push({ name: `${arr.plates > 1 ? `${p + 1}枚目/` : ''}${name}_${c.name}_${c.hex.slice(1)}.stl`, data: stl(placed) });
     }
     return { name: `${name}_色別STL.zip`, data: await zip(files), mime: 'application/zip' };

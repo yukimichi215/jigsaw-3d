@@ -27,6 +27,7 @@ export class Stage3D {
   private raf = 0;
   private animStart = 0;
   private framed = '';
+  private failed = false;
   private msg = h('p', { class: 'empty3d' }, '立体を作っています');
   visible = false;
 
@@ -42,6 +43,7 @@ export class Stage3D {
     try {
       this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     } catch {
+      this.failed = true;
       this.msg.textContent = 'このブラウザーでは立体を表示できません。平面の表示と保存はそのまま使えます。';
       this.msg.hidden = false;
       return false;
@@ -161,6 +163,9 @@ export class Stage3D {
 
   /** 計算し直しているあいだ、表示中の立体が古いことを示す */
   set stale(on: boolean) { this.el.classList.toggle('stale', on && !!this.result); }
+
+  /** 立体がまだないときに出す文 */
+  set note(t: string) { if (!this.failed) this.msg.textContent = t; }
 
   setBed(w: number, d: number) { this.bedSize = [w, d]; }
 

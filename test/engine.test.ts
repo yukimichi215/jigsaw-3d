@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { inflateRawSync } from 'node:zlib';
 import Module from '../vendor/manifold/manifold.js';
 import { Engine } from '../src/core/build.ts';
+import { autoHeights, BASE, pickColors, respace } from '../src/core/color.ts';
 import { auditStl, stl } from '../src/core/formats.ts';
 import { DEFAULTS, type Doc, type Settings, type Shape } from '../src/core/types.ts';
 import { ellipseRing, strokeRings, dash, area } from '../src/core/geom.ts';
@@ -109,7 +110,12 @@ test('すべての形式で書き出せる', async () => {
     assert.ok(f.data.length > 1000, k);
     if (k === 'stl-tray' || k === 'stl-fit') assert.deepEqual([auditStl(f.data).open, auditStl(f.data).flat], [0, 0], k);
     if (k === '3mf-prusa' || k === '3mf-bambu') {
-      const files = unzip(f.data);
+      // ピースとトレイは別のファイル。どちらも印刷台の内側に置かれる
+      assert.match(f.name, /3MF\.zip$/);
+      const all = [...unzipRaw(f.data)];
+      assert.equal(all.length, 2);
+      for (const [n, q] of all) onBed(unzip(q).get('3D/3dmodel.model')!, d, n);
+      const files = unzip(all[0][1]);
       const xml = files.get('3D/3dmodel.model')!;
       assert.match(xml, /unit="millimeter"/);
       const ids = new Set([...xml.matchAll(/<object id="(\d+)"/g)].map((m) => m[1]));
@@ -117,7 +123,8 @@ test('すべての形式で書き出せる', async () => {
       if (k === '3mf-prusa') {
         // 三角形の範囲が、すき間なく全部の三角形を覆う
         const conf = files.get('Metadata/Slic3r_PE_model.config')!;
-        assert.equal(ids.size, d.settings.count + 1);
+        assert.equal(ids.size, d.settings.count);
+        assert.match(xml, /xmlns:slic3rpe=.*\n?.*slic3rpe:Version3mf">1</);
         for (const o of conf.matchAll(/<object id="(\d+)"[\s\S]*?<\/object>/g)) {
           const n = xml.match(new RegExp(`<object id="${o[1]}"[\\s\\S]*?</object>`))![0].match(/<triangle /g)!.length;
           let next = 0;
@@ -129,13 +136,67 @@ test('すべての形式で書き出せる', async () => {
   }
 });
 
-const unzip = (d: Uint8Array) => {
-  const v = new DataView(d.buffer), out = new Map<string, string>();
+test('線と線のすき間：残せるすき間は残し、埋まるすき間は知らせる', () => {
+  // 1単位が0.7mm。太さ0.28mmの線を2本、間をあけて並べる
+  const pair = (gap: number): Doc => {
+    const base = doc(), line = (y: number) => [20, y, 180, y, 180, y + 0.4, 20, y + 0.4];
+    return { ...base, shapes: engine.normalize([base.shapes[0], { id: 9, color: 3, rule: 'nonzero', rings: [line(60), line(60 + 0.4 + gap / 0.7)] }], [0, 0, 200, 150]) };
+  };
+  const warned = (d: Doc) => engine.inspect(d).checks.some((c) => /つぶれる/.test(c.title));
+  assert.equal(warned(pair(0.65)), false, '0.65mmは残る');
+  assert.equal(warned(pair(0.4)), true, '0.4mmは埋まる');
+  assert.equal(warned(pair(3)), false, '離れた線');
+});
+
+test('自動の高さは、どの色も2層以上の差がつく', () => {
+  const colors = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, hex: `#${i}${i}4080`, height: 0 }));
+  for (const layer of [0.12, 0.2, 0.28]) {
+    const h = autoHeights({ shapes: [], colors }, 'dark', layer).map((c) => c.height).sort((a, b) => a - b);
+    for (let i = 1; i < h.length; i++) assert.ok(h[i] - h[i - 1] > layer * 1.9);
+    const r = respace(autoHeights({ shapes: [], colors }, 'dark', 0.2), 0.2, layer).map((c) => c.height).sort((a, b) => a - b);
+    for (let i = 1; i < r.length; i++) assert.ok(r[i] - r[i - 1] > layer * 1.9, '層の厚みを変えても差が残る');
+  }
+});
+
+test('色数の上限に合わせて減らすとき、小さくても目立つ色を残す', () => {
+  // 空、山、雪、太陽、草、枝、花びら、花の芯。土台はクリーム色
+  const hex = ['#8fd0e8', '#2f6fb5', '#ffffff', '#e4573d', '#2f8f63', '#5b3a26', '#f29bb8', '#f2b632'];
+  const w = [0.5, 0.2, 0.03, 0.03, 0.2, 0.01, 0.025, 0.005];
+  const run = (max: number) => pickColors(hex.map((h, id) => ({ id, hex: h })), new Map(w.map((v, id) => [id, v])), max, '#f3efe6');
+  for (const max of [4, 5]) {
+    const m = run(max);
+    assert.ok(new Set([...m.values(), BASE]).size <= max);
+    assert.equal(m.get(2), BASE, '雪は土台の色にまとめる');
+    assert.notEqual(m.get(3), m.get(0), '太陽は空に溶けない');
+  }
+});
+
+/** 3MFの全部の部品が、印刷台の内側にあること */
+const onBed = (xml: string, d: Doc, name: string) => {
+  const box = new Map<string, number[]>();
+  for (const o of xml.matchAll(/<object id="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
+    const b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const v of o[2].matchAll(/<vertex x="([^"]+)" y="([^"]+)"/g)) { b[0] = Math.min(b[0], +v[1]); b[1] = Math.min(b[1], +v[2]); b[2] = Math.max(b[2], +v[1]); b[3] = Math.max(b[3], +v[2]); }
+    for (const c of o[2].matchAll(/component objectid="(\d+)"/g)) { const q = box.get(c[1])!; b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[2]); b[3] = Math.max(b[3], q[3]); }
+    box.set(o[1], b);
+  }
+  for (const i of xml.matchAll(/<item objectid="(\d+)" transform="([^"]+)"/g)) {
+    const b = box.get(i[1])!, m = i[2].split(' ').map(Number);
+    for (const [x, y] of [[b[0], b[1]], [b[2], b[3]]]) {
+      const X = x * m[0] + y * m[3] + m[9], Y = x * m[1] + y * m[4] + m[10];
+      assert.ok(X > -0.01 && X < d.settings.bedW + 0.01 && Y > -0.01 && Y < d.settings.bedD + 0.01, `${name} ${X} ${Y}`);
+    }
+  }
+};
+
+const unzip = (d: Uint8Array) => new Map([...unzipRaw(d)].map(([n, q]) => [n, new TextDecoder().decode(q)]));
+const unzipRaw = (d: Uint8Array) => {
+  const v = new DataView(d.buffer, d.byteOffset), out = new Map<string, Uint8Array>();
   let o = 0;
   while (v.getUint32(o, true) === 0x04034b50) {
     const size = v.getUint32(o + 18, true), n = v.getUint16(o + 26, true);
     const name = new TextDecoder().decode(d.subarray(o + 30, o + 30 + n));
-    out.set(name, inflateRawSync(d.subarray(o + 30 + n, o + 30 + n + size)).toString());
+    out.set(name, inflateRawSync(d.subarray(o + 30 + n, o + 30 + n + size)));
     o += 30 + n + size;
   }
   return out;

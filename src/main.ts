@@ -173,6 +173,7 @@ const render = () => {
   options.sync();
   flat.update();
   if (doc) { compute(); solid.draw(); }
+  solid.note = doc && store.halted === doc ? '計算を中止したので、立体はまだありません。上の「もう一度計算」を押すと続けます。' : '立体を作っています';
   solid.stale = !!doc && !!built && !sameSolid(built.doc, doc);
   syncBusy();
   if (doc !== savedDoc) {

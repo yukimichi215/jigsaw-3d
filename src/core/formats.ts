@@ -26,7 +26,7 @@ export const stl = (items: Placed[]): Uint8Array<ArrayBuffer> => {
   return new Uint8Array(buf);
 };
 
-export interface ColoredItem { name: string; parts: { mesh: Mesh; color: number }[]; dx: number; dy: number }
+export interface ColoredItem { name: string; parts: { mesh: Mesh; color: number }[]; dx: number; dy: number; turn?: boolean }
 
 const TYPES = '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="text/xml"/></Types>';
 const RELS = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
@@ -39,9 +39,11 @@ const RELS = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http
 export const threeMF = async (items: ColoredItem[], colors: { name: string; hex: string }[], title: string, flavor: 'prusa' | 'bambu') => {
   const esc = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
   const f = (v: number) => String(+v.toFixed(5));
+  // 版の番号がないと、PrusaSlicerは古い形式とみなし、色の部品をピースの置き場所に動かさない
+  const prusa = flavor === 'prusa';
   const out: string[] = [
-    '<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
-    `<metadata name="Title">${esc(title)}</metadata><metadata name="Application">jigsaw-3d</metadata><resources><basematerials id="1">`,
+    `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"${prusa ? ' xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"' : ''}>`,
+    `${prusa ? '<metadata name="slic3rpe:Version3mf">1</metadata>' : ''}<metadata name="Title">${esc(title)}</metadata><metadata name="Application">jigsaw-3d</metadata><resources><basematerials id="1">`,
     ...colors.map((c) => `<base name="${esc(c.name)}" displaycolor="${c.hex.toUpperCase()}FF"/>`),
     '</basematerials>',
   ];
@@ -78,7 +80,7 @@ export const threeMF = async (items: ColoredItem[], colors: { name: string; hex:
       conf.push(`<object id="${top}">${meta('', 'name', it.name)}${meta('', 'extruder', it.parts[0].color + 1)}`,
         ...it.parts.map((p, i) => `<part id="${ids[i]}" subtype="normal_part">${meta('', 'name', partName(p.color))}${meta('', 'extruder', p.color + 1)}</part>`), '</object>');
     }
-    build.push(`<item objectid="${top}" transform="1 0 0 0 1 0 0 0 1 ${f(it.dx)} ${f(it.dy)} 0"/>`);
+    build.push(`<item objectid="${top}" transform="${it.turn ? '0 1 0 -1 0 0' : '1 0 0 0 1 0'} 0 0 1 ${f(it.dx)} ${f(it.dy)} 0"/>`);
   }
   out.push(`</resources><build>${build.join('')}</build></model>`);
   const enc = (s: string) => new TextEncoder().encode(s);

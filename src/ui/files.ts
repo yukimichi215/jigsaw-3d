@@ -29,7 +29,7 @@ const tooHeavy = (r: Imported): boolean => {
   }
   return hit > 20 && ((hit / tries) * n * n) / 2 > 250000;
 };
-const HEAVY = () => new ImportError('この絵は細かすぎて、最後まで計算できません。描画ソフトで線や点の数を減らす（「パスの単純化」など）か、PNG画像として書き出したものを選んでください。');
+const HEAVY = () => new ImportError('この絵は線が細かすぎて、最後まで計算できません。描画ソフトでPNG画像として書き出し、その画像を選んでください。画像からなら開けます。');
 
 export const openSvg = async (text: string, name: string) => openArt(await importSvg(text), name);
 
@@ -57,6 +57,7 @@ const openArt = async (r: Imported, name: string) => {
     colors = colors.filter((c) => left.has(c.id));
     notes.unshift(`${before}色あったので、似た色をまとめて${colors.length}色にしました。`);
   }
+  notes.forEach((n, i) => { notes[i] = n.replace('{色数}', String(colors.length)); });
   const base = fresh();
   colors = autoHeights({ shapes, colors }, 'front', base.layer);
   const prev = store.doc;

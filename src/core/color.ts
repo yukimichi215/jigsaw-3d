@@ -67,6 +67,27 @@ export const mergeColors = (colors: { id: number; hex: string }[], weight: Map<n
   return map;
 };
 
+/** pickColors が土台の色にまとめたことを表す番号 */
+export const BASE = -1;
+/** 使える色が max 色のとき、絵の印象がいちばん残る色の組を選ぶ。土台の色 base は必ず使う色として数える */
+export const pickColors = (colors: { id: number; hex: string }[], weight: Map<number, number>, max: number, base: string): Map<number, number> => {
+  // 組み合わせを全部試せる数まで、先に似た色をまとめる
+  const first = mergeColors(colors, weight, 16), w = new Map<number, number>();
+  for (const [from, to] of first) w.set(to, (w.get(to) ?? 0) + (weight.get(from) ?? 0));
+  const left = colors.filter((c) => w.has(c.id)), n = left.length, all = [...left.map((c) => c.hex), base];
+  // 広い色ほど、また色がちがって見えるほど、まとめたときの損が大きい。小さな目立つ色が消えないよう、面積の差は控えめに効かせる
+  const loss = left.map((c) => all.map((h) => Math.sqrt(w.get(c.id)!) * colorDist(c.hex, h) ** 2));
+  let best = Infinity, set: number[] = [];
+  const total = (s: number[]) => loss.reduce((sum, l) => sum + s.reduce((m, k) => Math.min(m, l[k]), l[n]), 0);
+  const walk = (from: number, s: number[]) => {
+    if (s.length === Math.min(n, max - 1)) { const t = total(s); if (t < best) { best = t; set = s; } return; }
+    for (let i = from; i < n; i++) walk(i + 1, [...s, i]);
+  };
+  walk(0, []);
+  const to = new Map(left.map((c, i) => { const k = set.reduce((m, j) => (loss[i][j] < loss[i][m] ? j : m), n); return [c.id, k === n ? BASE : left[k].id]; }));
+  return new Map([...first].map(([from, mid]) => [from, to.get(mid)!]));
+};
+
 export type HeightOrder = 'front' | 'dark' | 'light' | 'flat';
 
 /** 色どうしの前後関係を調べ、奥の色から順に並べる */
@@ -92,13 +113,27 @@ const frontOrder = (doc: Pick<Doc, 'shapes' | 'colors'>): number[] => {
   return out;
 };
 
-/** 高さを自動で割り当てる。色が増えても、いちばん高い色が2.6mmほどに収まるようにする */
+/** 高さを自動で割り当てる。色が増えても、段差は0.4mmまでに抑える。1層だけだと下の色が透けるので、必ず2層以上にする */
 export const autoHeights = (doc: Pick<Doc, 'shapes' | 'colors'>, order: HeightOrder, layer: number): Color[] => {
   const { colors } = doc;
   const snap = (v: number) => +(Math.max(1, Math.round(v / layer)) * layer).toFixed(3);
   if (order === 'flat') return colors.map((c) => ({ ...c, height: snap(0.8) }));
   const rank = order === 'front' ? frontOrder(doc)
     : [...colors].sort((a, b) => (lab(b.hex)[0] - lab(a.hex)[0]) * (order === 'dark' ? 1 : -1)).map((c) => c.id);
-  const step = snap(Math.min(0.4, 2 / Math.max(1, colors.length - 1)));
+  const step = +(layer * Math.max(2, Math.round(Math.min(0.4, 2 / Math.max(1, colors.length - 1)) / layer))).toFixed(3);
   return colors.map((c) => ({ ...c, height: +(snap(0.6) + step * rank.indexOf(c.id)).toFixed(3) }));
+};
+
+/** 高さを1層の倍数にそろえる。from は元の1層の厚み。段の順番と、least 層までの差は保つ */
+export const respace = (colors: Color[], from: number, layer: number, least = 1): Color[] => {
+  const map = new Map<number, number>();
+  let was = 0, now = 0;
+  [...new Set(colors.map((c) => c.height))].sort((a, b) => a - b).forEach((h, i) => {
+    let n = Math.round(h / layer);
+    if (i) n = Math.max(n, now + Math.max(least, Math.min(2, Math.round((h - was) / from))));
+    map.set(h, +(n * layer).toFixed(3));
+    was = h;
+    now = n;
+  });
+  return colors.map((c) => ({ ...c, height: map.get(c.height)! }));
 };

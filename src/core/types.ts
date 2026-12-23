@@ -131,6 +131,8 @@ export interface Inspection {
   trayGrams: number;
   size: [number, number, number];
   minPiece: number;
+  /** 使う色の数（土台を含む。同じ色は1つと数える） */
+  colors: number;
   /** 色替え印刷の手順。できない場合は null */
   swaps: { start: string; steps: { z: number; layer: number; hex: string }[] } | null;
 }

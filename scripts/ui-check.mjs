@@ -184,6 +184,38 @@ const jobs = {
     await idle(p);
     await p.screenshot({ path: `${OUT}/photo.png` });
   },
+  async 線画の画像() {
+    const p = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+    await p.tap('text=ねこ');
+    await p.waitForSelector('.canvas2d [data-id]');
+    for (const [name, size, width, ink, paper] of [['細い黒', 2400, 6, '#000', '#fff'], ['小さい画像', 300, 1, '#000', '#fff'], ['青いペン', 900, 3.6, '#25a', '#fff'], ['白い線', 900, 4.5, '#fff', '#123']]) {
+      const url = await p.evaluate(([S, W, ink, paper]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: S, height: S }).getContext('2d'), k = S / 300;
+        c.fillStyle = paper; c.fillRect(0, 0, S, S); c.strokeStyle = ink; c.lineWidth = W;
+        for (const [x, y, a, b, e] of [[150, 150, 100, 100, 7], [110, 127, 13, 16, 7], [190, 127, 13, 16, 7], [150, 170, 47, 38, 3.14159]]) { c.beginPath(); c.ellipse(x * k, y * k, a * k, b * k, 0, 0, Math.min(e, 2 * Math.PI)); c.stroke(); }
+        return c.canvas.toDataURL('image/png');
+      }, [size, width, ink, paper]);
+      await p.setInputFiles('#file', { name: `${name}.png`, mimeType: 'image/png', buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForSelector(`#toast:has-text("${name}")`, { timeout: 30000 });
+      await p.waitForTimeout(100);
+      // 輪が3つ（外と内で2本ずつ）と、開いた線が1つ。途切れると輪郭の数が変わる
+      const rings = await p.locator('.canvas2d [data-id]').evaluateAll((l) => l.map((e) => e.getAttribute('d').split('M').length - 1));
+      assert.deepEqual(rings, [1, 7], `${name}：線がつながっている`);
+      if (width === 6) {
+        const t = await p.locator('#toast').boundingBox();
+        assert.ok(t.height < 80, `お知らせの高さ ${t.height}`);
+        await p.screenshot({ path: `${OUT}/m-toast.png` });
+      }
+    }
+    // 選んだ文字の「削除」が、横に動かさなくても見える
+    await p.tap('.tools button:has-text("文字")');
+    await p.tap('.canvas2d', { position: { x: 180, y: 190 } });
+    await p.waitForSelector('.options button:has-text("削除")');
+    await p.waitForTimeout(300);
+    const o = await p.locator('.options').boundingBox();
+    for (const b of await p.locator('.options button, .options input, .options select').all()) { const q = await b.boundingBox(); assert.ok(q.x + q.width <= o.x + o.width + 1, '欄からはみ出さない'); }
+    await p.screenshot({ path: `${OUT}/m-text.png` });
+  },
   async 中止とやり直し() {
     const p = await open({ viewport: { width: 1280, height: 800 } });
     let s = '';
@@ -197,6 +229,7 @@ const jobs = {
     await p.waitForSelector('.busy-mark button:has-text("もう一度計算")');
     await p.waitForTimeout(800);
     assert.ok(await p.locator('.busy-mark:has-text("中止しました")').isVisible(), '止まったまま待つ');
+    assert.match(await p.locator('.empty3d').textContent(), /中止した/);
     await p.screenshot({ path: `${OUT}/halt.png` });
     await p.click('.busy-mark button');
     await p.waitForSelector('.busy-mark button:has-text("中止")');

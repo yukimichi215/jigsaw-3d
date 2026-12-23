@@ -91,7 +91,7 @@ class EngineClient {
   }
 
   normalize(shapes: Shape[], frame: Box | null) { return this.call<Shape[]>('normalize', [shapes, frame]); }
-  reduce(d: Pick<Doc, 'shapes' | 'colors'>, max: number) { return this.call<Map<number, number>>('reduce', [{ shapes: d.shapes, colors: d.colors }, max]); }
+  reduce(d: Pick<Doc, 'shapes' | 'colors'>, max: number, base?: string) { return this.call<Map<number, number>>('reduce', [{ shapes: d.shapes, colors: d.colors }, max, base]); }
   layout(d: Doc) { return this.call<LayoutResult>('layout', [d], 'layout'); }
   build(d: Doc) { return this.call<BuildResult>('build', [d], 'build'); }
   plates(d: Doc) { return this.call<{ plate: number; dx: number; dy: number }[]>('plates', [d], 'plates'); }

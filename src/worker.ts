@@ -26,7 +26,7 @@ self.onmessage = async (e: MessageEvent<{ id: number; op: string; args: unknown[
     const transfer: Transferable[] = [];
     switch (op) {
       case 'normalize': result = en.normalize(args[0] as Shape[], args[1] as never); break;
-      case 'reduce': result = en.reduce(args[0] as Doc, args[1] as number); break;
+      case 'reduce': result = en.reduce(args[0] as Doc, args[1] as number, args[2] as string | undefined); break;
       case 'layout': result = en.layout(full(args[0] as never)); break;
       case 'plates': result = en.plates(full(args[0] as never)); break;
       case 'inspect': result = en.inspect(full(args[0] as never)); break;

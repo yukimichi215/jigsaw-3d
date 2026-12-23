@@ -1,4 +1,4 @@
-import { autoHeights, colorDist, type HeightOrder } from '../core/color.ts';
+import { autoHeights, BASE, colorDist, respace, type HeightOrder } from '../core/color.ts';
 import type { BoardShape, Check, Doc, ExportKind, Inspection } from '../core/types.ts';
 import { ImportError, FONTS } from '../svg/import.ts';
 import { download, h, icon, s, toast } from './dom.ts';
@@ -16,7 +16,7 @@ export const report = (e: unknown) => {
   if (e instanceof Stale) return;
   if (e instanceof Cancelled) { toast('中止しました。'); return; }
   console.error(e);
-  toast(e instanceof ImportError ? e.message : 'うまく処理できませんでした。1つ前に戻すか、設定を変えてもう一度試してください。', undefined, 9000);
+  toast(e instanceof ImportError ? e.message : 'うまく処理できませんでした。1つ前に戻すか、設定を変えてもう一度試してください。', undefined, 0);
 };
 
 const section = (title: string, ...kids: (Node | string | null)[]) => h('section', {}, h('h3', {}, title), ...kids);
@@ -249,9 +249,25 @@ const resize = (key: 'width' | 'height', v: number) => {
 const snap = (v: number, layer: number) => +(Math.round(v / layer) * layer).toFixed(3);
 /** 土台と色の高さを、1層の厚みの倍数にそろえる */
 const snapped = (d: Doc, layer: number, from: Pick<Doc, 'colors' | 'settings'> = d): Doc => ({
-  ...d, colors: from.colors.map((c) => ({ ...c, height: snap(c.height, layer) })),
+  ...d, colors: respace(from.colors, from.settings.layer, layer),
   settings: { ...d.settings, layer, base: Math.max(Math.ceil(LIMITS.base[0] / layer - 1e-6) * layer, snap(from.settings.base, layer)) },
 });
+/** 土台を含めて max 色になるまで、似た色をまとめる */
+const limitColors = async (max: number) => {
+  const d = store.doc!, base = d.settings.baseHex;
+  try {
+    const m = await engine.reduce(d, max, base);
+    if (store.doc !== d) return;
+    // 土台の色にまとめる色は、高さを残したまま、色だけ土台と同じにする
+    const toBase = d.colors.find((c) => m.get(c.id) === BASE);
+    const map = new Map([...m].map(([k, v]) => [k, v === BASE ? toBase!.id : v])), left = new Set(map.values());
+    store.commit({
+      ...d, colors: d.colors.filter((c) => left.has(c.id)).map((c) => (c === toBase ? { ...c, hex: base } : c)),
+      shapes: d.shapes.map((q) => (q.color === null ? q : { ...q, color: map.get(q.color) ?? q.color })),
+    });
+    toast(`似た色をまとめて、土台を含めて${max}色にしました。`, { label: '元に戻す', run: () => store.undo() }, 9000);
+  } catch (e) { report(e); }
+};
 let origin: Doc | null = null, originTime = 0;
 /** 1層の厚みを変えたら、高さも合わせる。つまみを動かすあいだは最初の高さから計算し、ずれをためない */
 const setLayer = (layer: number) => {
@@ -392,8 +408,14 @@ const stepSave = (v: SaveView): Panel => {
       ? h('div', {}, hint('スライサーで次の層に「フィラメント交換（一時停止）」を入れると、この見た目のまま印刷できます。'),
         h('ol', { class: 'swaps' }, h('li', {}, chip(i.swaps.start), '最初にセットする色'),
           ...i.swaps.steps.map((q) => h('li', {}, chip(q.hex), h('strong', {}, `${q.layer}層目`), `高さ${q.z.toFixed(1)}mmを過ぎたら交換`))),
+        thinSwap(i, d) ? h('div', { class: 'notes' }, h('p', {}, '1層だけの色があり、下の色が透けることがあります。'),
+          h('button', { type: 'button', onclick: () => store.commit({ ...d, colors: respace(d.colors, d.settings.layer, d.settings.layer, 2) }) }, 'どの色も2層以上にする')) : null,
         hint(`1層の厚みを、1層目も含めて${d.settings.layer}mmにした場合の層の番号です。スライサーで高さも確かめてください。`))
       : hint('同じ高さに2色以上あるか、彫り込みがあるため、フィラメント交換だけでは色分けできません。色ごとに高さを変えると使えます。多色のプリンターなら、3MFか色別STLでこのまま印刷できます。')));
+  };
+  const thinSwap = (i: Inspection, d: Doc) => {
+    const z = [...i.swaps!.steps.map((q) => q.z), i.size[2]];
+    return z.some((v, k) => k > 0 && v - z[k - 1] < d.settings.layer * 1.5);
   };
   const chip = (hex: string) => { const e = h('i', { class: 'chip' }); e.style.background = hex; return e; };
   syncs.push(() => { void run(); });
@@ -417,11 +439,19 @@ const stepSave = (v: SaveView): Panel => {
   const trayBtn = save('stl-tray', 'トレイだけ', 'STL');
   syncs.push(() => { trayBtn.hidden = !S().tray; });
 
+  const many = h('div', { class: 'notes' });
+  syncs.push(() => {
+    const n = info?.colors ?? 0;
+    many.hidden = n < 5;
+    if (many.hidden) return;
+    many.replaceChildren(h('p', {}, `この絵は、土台を含めて${n}色使います。多色プリンターは、一度に4色か5色までの機種が多くあります。お使いの機種で足りないときは、色を減らしてください。`),
+      h('div', { class: 'btns' }, ...[5, 4].filter((m) => m < n).map((m) => h('button', { type: 'button', onclick: () => { void limitColors(m); } }, `${m}色に減らす`))));
+  });
   const zipNote = hint('');
   syncs.push(() => {
     const n = info?.plates ?? 1, tray = S().tray;
     zipNote.textContent = n > 1 || tray
-      ? `ZIPという1つにまとめたファイルで届きます。開くと、${n > 1 ? `ピースのSTLが印刷台ごとに${n}つ` : 'ピースのSTL'}${tray ? '、トレイのSTLが1つ' : ''}入っています。`
+      ? `ZIPという1つにまとめたファイルで届きます。開くと、${n > 1 ? `ピースのSTLが印刷台ごとに${n}つ` : 'ピースのSTL'}${tray ? '、トレイのSTLが1つ' : ''}入っています。色つきの3MFも、同じ分け方で届きます。`
       : 'STLファイルが1つ届きます。';
   });
   const el = h('div', {},
@@ -429,7 +459,7 @@ const stepSave = (v: SaveView): Panel => {
       choice(syncs, '立体の見せ方', v.getMode, (m) => { v.mode(m); store.emit(); }, [{ v: 'puzzle', t: '組み立てた形' }, { v: 'plates', t: '印刷台に並べた形' }])),
     section('印刷前の確認', result, facts),
     section('保存する', h('div', { class: 'field' }, h('label', { for: 'name' }, 'ファイルの名前'), name),
-      save('stl-plates', '印刷用のSTL', '印刷台に並べた形。どのプリンターでも使えます', true), zipNote,
+      save('stl-plates', '印刷用のSTL', '印刷台に並べた形。どのプリンターでも使えます', true), zipNote, many,
       save('3mf-prusa', '色つきの3MF（PrusaSlicer用）', '多色プリンター向け。ピースごとに色の割り当てが入っています'),
       save('3mf-bambu', '色つきの3MF（Bambu Studio・OrcaSlicer用）', '多色プリンター向け。うまく開けないときは「色別のSTL」を使ってください'),
       save('stl-fit', 'はめ合いテスト', 'すき間のちがう小さな組。先に印刷すると失敗を防げます'),
@@ -500,6 +530,8 @@ export const toolOptions = (): Panel => {
     if (t === 'select') {
       if (!store.ui.selection.length) kids.push('動かしたい図形を押す');
       else {
+        const act = (n: string, label: string, run: () => void) => h('button', { type: 'button', title: label, onclick: run }, icon(n, 18), label);
+        kids.push(act('trash', '削除', removeSelected), act('up', '手前へ', () => order(1)), act('down', '奥へ', () => order(-1)), act('copy', '複製', duplicate));
         const one = selectedText();
         if (one) {
           const tx = h('input', { type: 'text', maxlength: 40, 'aria-label': '文字を打ち直す', value: one.value });
@@ -520,10 +552,9 @@ export const toolOptions = (): Panel => {
           });
           kids.push(tx, f, h('label', {}, b, '太字'));
         }
-        const act = (n: string, label: string, run: () => void) => h('button', { type: 'button', title: label, onclick: run }, icon(n, 18), label);
-        kids.push(act('up', '手前へ', () => order(1)), act('down', '奥へ', () => order(-1)), act('copy', '複製', duplicate), act('trash', '削除', removeSelected));
       }
     }
+    el.classList.toggle('rows', t === 'select' && !!store.ui.selection.length);
     el.replaceChildren(...kids);
   };
   return {

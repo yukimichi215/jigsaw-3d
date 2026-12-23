@@ -48,12 +48,14 @@ export const icon = (name: string, size = 20) => s('svg', {
 }, s('path', { d: ICONS[name] ?? '' }));
 
 let toastTimer = 0;
+/** 画面の下のお知らせ。ms を0にすると、閉じるまで残る */
 export const toast = (msg: string, action?: { label: string; run: () => void }, ms = 5000) => {
+  if (!ms) action ??= { label: '閉じる', run: () => { /* 閉じるだけ */ } };
   const el = document.getElementById('toast')!;
   el.replaceChildren(h('span', {}, msg), action ? h('button', { type: 'button', onclick: () => { el.hidden = true; action.run(); } }, action.label) : '');
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => { el.hidden = true; }, ms);
+  if (ms) toastTimer = window.setTimeout(() => { el.hidden = true; }, ms);
 };
 
 export const download = (name: string, data: BlobPart, mime: string) => {
