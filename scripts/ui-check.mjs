@@ -95,7 +95,7 @@ const jobs = {
   async 細い線の画像() {
     const p = await open({ viewport: { width: 1280, height: 800 } });
     // 黒くて細い輪郭線と、少しの赤。小さなJPEG、縮めたPNG、線が1.4〜1.8ドットの絵
-    for (const [name, size, wide, type, quality] of [['輪郭1', 640, 4, 'jpeg', 0.6], ['輪郭2', 640, 4, 'png'], ['細線1', 700, 1.4, 'png'], ['細線2', 900, 1.8, 'png'], ['細線3', 800, 2, 'jpeg', 0.75]]) {
+    for (const [name, size, wide, type, quality] of [['輪郭1', 640, 4, 'jpeg', 0.6], ['輪郭2', 640, 4, 'png'], ['細線1', 700, 1.4, 'png'], ['細線2', 900, 1.8, 'png'], ['細線3', 800, 2, 'jpeg', 0.75], ['大きい1', 1200, 2.8, 'png'], ['大きい2', 1600, 2.7, 'jpeg', 0.85], ['大きい3', 2400, 4, 'png']]) {
       const url = await p.evaluate(([S, W, T, Q]) => {
         const mk = (n) => Object.assign(document.createElement('canvas'), { width: n, height: n }).getContext('2d');
         const c = mk(2000), z = 2000 / S;
@@ -126,6 +126,43 @@ const jobs = {
       assert.ok(hit >= 356, `${name}：輪郭線がつながっている（${hit}/360）`);
       assert.ok(hues <= 3, `${name}：余計な色がない（${hues}色）`);
     }
+  },
+  async まっすぐな線の画像() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    const show = async (name, size, wide, shift, [bg, line, fill], type, quality) => {
+      const url = await p.evaluate(([S, W, O, B, L, F, T, Q]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: S, height: S }).getContext('2d'), z = S / 1000;
+        c.fillStyle = B; c.fillRect(0, 0, S, S); c.strokeStyle = L; c.lineWidth = W * z;
+        const at = (v) => (v + O) * z;
+        c.beginPath();
+        for (let k = 0; k < 4; k++) { c.moveTo(at(80), at(90 + k * 90)); c.lineTo(at(920), at(90 + k * 90)); c.moveTo(at(130 + k * 210), at(60)); c.lineTo(at(130 + k * 210), at(420)); }
+        c.stroke(); c.fillStyle = F; c.fillRect(at(550), at(600), 250 * z, 180 * z); c.strokeRect(at(550), at(600), 250 * z, 180 * z);
+        return c.canvas.toDataURL(`image/${T}`, Q);
+      }, [size, wide, shift, bg, line, fill, type, quality]);
+      await p.setInputFiles('#file', { name: `${name}.${type}`, mimeType: `image/${type}`, buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 60000 });
+      await p.waitForTimeout(200);
+      return p.locator('.canvas2d [data-id]').evaluateAll((l) => new Set(l.map((e) => e.getAttribute('fill'))).size);
+    };
+    // 境目のにじみの1列が、独立した色として残らないこと
+    const sets = [['#000000', '#ffffff', '#ffd23c'], ['#1d2f6f', '#ffffff', '#ffd23c'], ['#ffd252', '#111111', '#ffffff'], ['#fff4d8', '#8b4a2b', '#5cc0e0']];
+    let q = 0;
+    for (const [size, wide, shift, type, quality] of [[1000, 6, 0.3, 'png'], [1000, 7, 0.5, 'jpeg', 0.85], [900, 9, 0, 'png'], [750, 11, 0.3, 'png'], [1200, 4.5, 0.5, 'png']]) {
+      const n = await show(`線${++q}`, size, wide, shift, sets[q % sets.length], type, quality);
+      assert.equal(n, 3, `線${q}：色の数`);
+    }
+    await p.click('#steps button:nth-child(4)');
+    await p.waitForSelector('.verdict', { timeout: 60000 });
+    assert.match(await p.textContent('.verdict'), /このまま印刷できます/);
+    // 約0.4mmより細い線しかない画像は、開いたときと「確認と保存」の両方で知らせる
+    await show('極細', 1000, 1.8, 0.4, sets[2], 'jpeg', 0.7);
+    assert.match(await p.textContent('.notes'), /細い線|違って見える/);
+    await p.click('#steps button:nth-child(4)');
+    await p.waitForSelector('text=見くらべて確かめた', { timeout: 60000 });
+    assert.doesNotMatch(await p.textContent('.verdict'), /このまま印刷できます/);
+    await p.screenshot({ path: `${OUT}/hairline.png` });
+    await p.click('text=見くらべて確かめた');
+    await p.waitForFunction(() => !document.body.textContent.includes('見くらべて確かめた'), null, { timeout: 60000 });
   },
   async 開いた中身とお知らせ() {
     const p = await open({ viewport: { width: 1280, height: 720 } });
