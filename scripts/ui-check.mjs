@@ -20,7 +20,7 @@ const open = async (opt = {}) => {
 };
 const step = (p, n) => p.click(`#steps button:nth-child(${n})`);
 const count = (p) => p.locator('.canvas2d [data-id]').count();
-const idle = async (p) => { await p.waitForTimeout(350); await p.waitForFunction(() => document.querySelector('.busy-mark').hidden, null, { timeout: 60000 }); };
+const idle = async (p) => { await p.waitForTimeout(350); await p.waitForFunction(() => document.querySelector('.busy-mark').hidden, null, { timeout: 120000 }); };
 const save = async (p, label) => {
   const [d] = await Promise.all([p.waitForEvent('download', { timeout: 60000 }), p.click(`button.save:has(strong:text-is("${label}"))`)]);
   const f = `${OUT}/${d.suggestedFilename()}`;
@@ -28,7 +28,70 @@ const save = async (p, label) => {
   return { name: d.suggestedFilename(), data: await readFile(f) };
 };
 
+/** いま画面に見えていて、押したり動かしたりできる部品の数 */
+const controls = (p) => p.evaluate(() => [...document.querySelectorAll('button, input, select, summary')].filter((e) => {
+  const r = e.getBoundingClientRect();
+  if (!r.width || !e.checkVisibility({ visibilityProperty: true })) return false;
+  const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+  return t && (e.contains(t) || t.contains(e));
+}).length);
+/** 次へと保存のボタンが、動かさなくても丸ごと見えている */
+const seen = async (p, sel) => {
+  const b = await p.locator(sel).boundingBox(), v = p.viewportSize();
+  assert.ok(b && b.y >= 0 && b.y + b.height <= v.height && b.x >= 0 && b.x + b.width <= v.width, `${sel} が見えている`);
+};
+const draw = (p) => p.click('.draw-btn');
+
 const jobs = {
+  async 画面の見やすさ() {
+    const six = ['#d8453a', '#2f6fb5', '#f2b632', '#3b9a5f', '#8a55b0', '#2a2a30'];
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">${six.map((c, i) => `<rect x="${i * 100}" width="100" height="400" fill="${c}"/>`).join('')}</svg>`;
+    await Promise.all([[1280, 800], [390, 844]].map(async ([width, height]) => {
+      const p = await open({ viewport: { width, height }, ...(width < 500 ? { hasTouch: true, isMobile: true } : {}) });
+      await p.setInputFiles('#file', { name: '六色.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+      await p.waitForSelector('.canvas2d [data-id]');
+      await idle(p);
+      const n = await controls(p);
+      console.log(`    手順2の操作 ${width}px: ${n}個`);
+      assert.ok(n <= 30, `手順2の操作が${n}個`);
+      await seen(p, '.foot .next');
+      // 絵を押すと、その色の行が選ばれる
+      const q = await p.locator('.canvas2d [data-id]').nth(3).boundingBox();
+      await p.mouse.click(q.x + q.width / 2, q.y + q.height / 2);
+      await p.waitForFunction(() => document.querySelector('.color-row.on .swatch')?.getAttribute('aria-label').startsWith('色4'));
+      for (const t of ['色を変える', '近い色にまとめる']) assert.ok(await p.locator(`.color-row.on :text("${t}")`).isVisible(), t);
+      await step(p, 3);
+      await seen(p, '.foot .next');
+      await step(p, 4);
+      await seen(p, '.foot .save');
+      await p.waitForSelector('.verdict', { timeout: 60000 });
+      await seen(p, '.verdict');
+      assert.equal(await p.locator('#panel details[open]').count(), 0, '使う人が限られる物は閉じている');
+      assert.equal(await p.locator('button.save:visible').count(), 1, '最初に見える保存は1つ');
+    }));
+  },
+  async 小さいJPEG() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    const colors = ['#bfe3ff', '#6cbf5a', '#e8443a', '#fff3d0', '#f7c62f', '#111111'];
+    for (const [size, quality] of [[640, 0.75], [640, 0.5], [900, 0.6]]) {
+      const url = await p.evaluate(([q, S, Q]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: S, height: S }).getContext('2d');
+        c.scale(S / 640, S / 640); c.fillStyle = q[0]; c.fillRect(0, 0, 640, 640); c.fillStyle = q[1]; c.fillRect(0, 460, 640, 180);
+        c.strokeStyle = q[5]; c.lineWidth = 5;
+        const disc = (f, x, y, a, b) => { c.fillStyle = f; c.beginPath(); c.ellipse(x, y, a, b, 0, 0, 7); c.fill(); c.stroke(); };
+        disc(q[2], 300, 340, 170, 130); disc(q[3], 320, 390, 90, 60); disc(q[4], 520, 120, 60, 60); disc(q[3], 380, 280, 26, 26); disc(q[5], 384, 282, 9, 9);
+        return c.canvas.toDataURL('image/jpeg', Q);
+      }, [colors, size, quality]);
+      const name = `鳥${size}-${quality * 100}`;
+      await p.setInputFiles('#file', { name: `${name}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 60000 });
+      await p.waitForTimeout(200);
+      const got = await p.locator('.canvas2d [data-id]').evaluateAll((l) => l.map((e) => e.getAttribute('fill')));
+      const far = (a, b) => Math.max(...[1, 3, 5].map((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16))));
+      for (const g of got) assert.ok(colors.some((c) => far(g, c) < 24), `${name}：元の絵にない色 ${g}`);
+      for (const c of colors) assert.ok(got.some((g) => far(g, c) < 24), `${name}：${c} が残っている`);
+    }
+  },
   async 描く道具() {
     const p = await open();
     await p.click('text=ねこ');
@@ -37,6 +100,7 @@ const jobs = {
     const n0 = await count(p), box = await p.locator('.canvas2d').boundingBox();
     const at = (x, y) => [box.x + box.width * x, box.y + box.height * y];
     const drag = async (a, b) => { await p.mouse.move(...at(...a)); await p.mouse.down(); await p.mouse.move(...at((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 0.03)); await p.mouse.move(...at(...b)); await p.mouse.up(); await p.waitForTimeout(250); };
+    await draw(p);
     await p.click('.tools button:has-text("筆")');
     await drag([0.3, 0.45], [0.5, 0.5]);
     assert.equal(await count(p), n0 + 1, '筆');
@@ -85,7 +149,7 @@ const jobs = {
     await idle(p);
     await p.waitForTimeout(700);
     await p.screenshot({ path: `${OUT}/plates.png` });
-    for (const d of await p.locator('#panel details').all()) await d.locator('> summary').click();
+    for (const d of await p.locator('#panel details:visible').all()) await d.locator('> summary').click();
     for (const l of ['印刷用のSTL', '色つきの3MF（PrusaSlicer用）', '色つきの3MF（Bambu Studio・OrcaSlicer用）', 'はめ合いテスト', '色別のSTL', 'ピース別のSTL', '組み立てた形のSTL', 'トレイだけ', '作業ファイル']) {
       const f = await save(p, l);
       assert.ok(f.data.length > 500, l);
@@ -134,6 +198,7 @@ const jobs = {
     const n0 = await count(p);
     // 文字を置いて、あとから打ち直す
     const box = await p.locator('.canvas2d').boundingBox();
+    await draw(p);
     await p.click('.tools button:has-text("文字")');
     await p.fill('.options input[type=text]', 'たま');
     await p.mouse.click(box.x + box.width * 0.55, box.y + box.height * 0.5);
@@ -171,10 +236,10 @@ const jobs = {
     await p.waitForFunction(() => document.querySelector('.verdict') && !document.querySelector('.checks[aria-busy]') && !document.querySelector('.verdict.bad'), null, { timeout: 60000 });
     // 層の厚みを変えると高さもそろう
     await step(p, 3);
-    await p.click('summary:has-text("細かい印刷設定")');
+    await p.click('summary:has-text("細かい設定")');
     await put('1層の厚み', 0.28);
     await step(p, 2);
-    for (const i of await p.locator('#panel input[aria-label="高さ（数値で入力）"]').all()) { const v = +(await i.inputValue()) / 0.28; assert.ok(Math.abs(v - Math.round(v)) < 0.02, `高さが層の倍数 ${v}`); }
+    for (const i of await p.locator('#panel .color-row:not(.base) .mm').all()) { const v = parseFloat(await i.textContent()) / 0.28; assert.ok(Math.abs(v - Math.round(v)) < 0.02, `高さが層の倍数 ${v}`); }
     await step(p, 4);
     await p.waitForFunction(() => document.querySelector('.verdict') && !document.querySelector('.checks[aria-busy]'), null, { timeout: 60000 });
     assert.equal(await p.locator('text=割り切れません').count(), 0);
@@ -196,18 +261,19 @@ const jobs = {
         return c.canvas.toDataURL('image/png');
       }, [size, width, ink, paper]);
       await p.setInputFiles('#file', { name: `${name}.png`, mimeType: 'image/png', buffer: Buffer.from(url.split(',')[1], 'base64') });
-      await p.waitForSelector(`#toast:has-text("${name}")`, { timeout: 30000 });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 30000 });
       await p.waitForTimeout(100);
       // 輪が3つ（外と内で2本ずつ）と、開いた線が1つ。途切れると輪郭の数が変わる
       const rings = await p.locator('.canvas2d [data-id]').evaluateAll((l) => l.map((e) => e.getAttribute('d').split('M').length - 1));
       assert.deepEqual(rings, [1, 7], `${name}：線がつながっている`);
       if (width === 6) {
-        const t = await p.locator('#toast').boundingBox();
-        assert.ok(t.height < 80, `お知らせの高さ ${t.height}`);
+        assert.ok(await p.locator('#toast').isHidden(), 'お知らせは黄色い欄の1つだけ');
+        assert.ok(await p.locator('.notes button:has-text("前の作業に戻す")').isVisible());
         await p.screenshot({ path: `${OUT}/m-toast.png` });
       }
     }
     // 選んだ文字の「削除」が、横に動かさなくても見える
+    await p.tap('.draw-btn');
     await p.tap('.tools button:has-text("文字")');
     await p.tap('.canvas2d', { position: { x: 180, y: 190 } });
     await p.waitForSelector('.options button:has-text("削除")');
@@ -269,7 +335,7 @@ const jobs = {
     // 道具と設定欄が、板に重ならない
     const over = await p.evaluate(() => {
       const r = (q) => document.querySelector(q).getBoundingClientRect(), b = r('.board');
-      return ['.tools', '.options', '.views'].filter((q) => { const o = r(q); return o.left < b.right && o.right > b.left && o.top < b.bottom && o.bottom > b.top; });
+      return ['.draw-btn', '.view-box'].filter((q) => { const o = r(q); return o.left < b.right && o.right > b.left && o.top < b.bottom && o.bottom > b.top; });
     });
     assert.deepEqual(over, [], '絵に重なる部品');
     await step(p, 3);

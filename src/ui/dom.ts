@@ -39,7 +39,7 @@ const ICONS: Record<string, string> = {
   dice: 'M4 4h16v16H4zM8 8h.01M16 16h.01M16 8h.01M8 16h.01M12 12h.01',
   ok: 'M5 13l4 4L19 7', warn: 'M12 4l9 16H3zM12 10v4M12 17v.01', bad: 'M6 6l12 12M18 6L6 18',
   folder: 'M3 6h6l2 3h10v10H3z',
-  file: 'M6 3h8l4 4v14H6zM14 3v4h4', pencil: 'M4 20l1-5L16 4l4 4L9 19zM13 7l4 4', save: 'M12 4v11M7 11l5 5 5-5M5 20h14',
+  file: 'M6 3h8l4 4v14H6zM14 3v4h4', pencil: 'M4 20l1-5L16 4l4 4L9 19zM13 7l4 4', menu: 'M5 7h14M5 12h14M5 17h14', save: 'M12 4v11M7 11l5 5 5-5M5 20h14',
   merge: 'M4 5c6 0 6 7 9 7h7M4 19c6 0 6-7 9-7M17 9l3 3-3 3',
 };
 export const icon = (name: string, size = 20) => s('svg', {

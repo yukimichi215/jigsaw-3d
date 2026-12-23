@@ -28,7 +28,7 @@ export const retype = async (id: number, p: { value: string; font: string; bold:
   store.commit({ ...d, shapes: d.shapes.map((q) => (q.id === id ? { ...made, id, color: q.color } : q)) }, `text${id}`);
 };
 
-export const recolor = (ids: number[], color: number) => {
+export const recolor = (ids: number[], color: number | null) => {
   const d = store.doc!, sel = new Set(ids);
   store.commit({ ...d, shapes: d.shapes.map((q) => (sel.has(q.id) ? { ...q, color } : q)) });
 };

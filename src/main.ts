@@ -3,7 +3,7 @@ import { h, icon, toast } from './ui/dom.ts';
 import { shiftShape } from './ui/edit.ts';
 import { engine } from './ui/engine.ts';
 import { autosave, openFile, rememberPrinter, restore, wide } from './ui/files.ts';
-import { duplicate, go, panels, pickFile, removeSelected, report, saveProject, toolbar, toolKeys, toolOptions } from './ui/panels.ts';
+import { duplicate, go, panels, pickFile, removeSelected, report, saveProject, startDrawing, toolbar, toolKeys, toolOptions } from './ui/panels.ts';
 import { Stage2D } from './ui/stage2d.ts';
 import { Stage3D } from './ui/stage3d.ts';
 import { store, type Step, type View } from './ui/store.ts';
@@ -20,18 +20,29 @@ $('steps').append(...stepBtns);
 const menuBtn = (name: string, label: string, run: () => void) => h('button', { type: 'button', title: label, 'aria-label': label, onclick: run }, icon(name));
 const undo = menuBtn('undo', '元に戻す（Ctrl+Z）', () => store.undo());
 const redo = menuBtn('redo', 'やり直す（Ctrl+Y）', () => store.redo());
-const load = menuBtn('folder', '絵や作業ファイルを開く（Ctrl+O）', pickFile);
-const save = menuBtn('save', '作業ファイルを保存', saveProject);
-$('menu').append(undo, redo, load, save);
+// 開く、保存する、は言葉で選べるように、1つのボタンにまとめる
+const item = (name: string, label: string, run: () => void) => h('button', { type: 'button', onclick: () => { fileMenu(false); run(); } }, icon(name), label);
+const save = item('save', '作業ファイルを保存', saveProject);
+const list = h('div', { class: 'file-list', hidden: true }, item('folder', '絵や作業ファイルを開く', pickFile), save);
+const fileBtn = h('button', { type: 'button', class: 'file-btn', 'aria-expanded': 'false', onclick: () => fileMenu(!!list.hidden) }, 'ファイル');
+const fileMenu = (on: boolean) => { list.hidden = !on; fileBtn.setAttribute('aria-expanded', String(on)); };
+addEventListener('pointerdown', (e) => { if (!list.hidden && !(e.target as Element).closest('.file-menu')) fileMenu(false); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !list.hidden) { fileMenu(false); fileBtn.focus(); } });
+$('menu').append(undo, redo, h('div', { class: 'file-menu' }, fileBtn, list));
 
 const VIEWS: [View, string][] = [['2d', '平面'], ['both', '両方'], ['3d', '立体']];
 const viewBtns = VIEWS.map(([v, t]) => h('button', { type: 'button', onclick: () => store.setUi({ view: v }) }, t));
 const views = h('div', { class: 'views', role: 'group', 'aria-label': '表示の切り替え' }, ...viewBtns);
+const MODES: ['puzzle' | 'plates', string][] = [['puzzle', '組み立てた形'], ['plates', '印刷台に並べた形']];
+const modeBtns = MODES.map(([m, t]) => h('button', { type: 'button', onclick: () => { mode = m; store.setUi({ view: store.ui.view === '2d' ? '3d' : store.ui.view }); } }, t));
+const modes = h('div', { class: 'views', role: 'group', 'aria-label': '立体の見せ方' }, ...modeBtns);
+const drawBtn = h('button', { type: 'button', class: 'draw-btn', onclick: () => startDrawing() }, icon('brush'), '絵を描く、塗る');
+
 const busyText = h('span', { role: 'status' }), bar = h('i');
 const busyBtn = h('button', { type: 'button' });
 const busy = h('div', { class: 'busy-mark', hidden: true }, h('div', {}, busyText, busyBtn), bar);
 const stage = $('stage');
-stage.append(flat.el, solid.el, tools.el, options.el, views, busy);
+stage.append(flat.el, solid.el, tools.el, options.el, drawBtn, h('div', { class: 'view-box' }, modes, views), busy, $('toast'));
 flat.topInset = () => (options.el.hidden || solid.visible && !wide() ? 0 : options.el.offsetTop + options.el.offsetHeight);
 const JOBS: Record<string, string> = {
   normalize: '絵を読み取っています', reduce: '似た色をまとめています', layout: 'ピースに分けています', build: '立体を作っています',
@@ -71,8 +82,6 @@ busyBtn.addEventListener('click', () => {
 
 const saveView = {
   mark: (list: number[]) => { flat.highlight = list; mode = 'puzzle'; store.setUi({ view: wide() ? store.ui.view : '3d' }); solid.setMode('puzzle', null); solid.markPieces(list); },
-  mode: (m: 'puzzle' | 'plates') => { mode = m; store.ui.view = '3d'; },
-  getMode: () => mode,
 };
 const all = panels(saveView);
 let shown: Step | null = null;
@@ -154,19 +163,24 @@ const render = () => {
     if (STEPS[i][0] === ui.step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
     b.disabled = !doc && i > 0;
   });
-  undo.disabled = !store.canUndo;
-  redo.disabled = !store.canRedo;
+  // 使えないあいだは出さない
+  undo.style.visibility = store.canUndo ? '' : 'hidden';
+  redo.style.visibility = store.canRedo ? '' : 'hidden';
   save.disabled = !doc;
   views.hidden = !doc;
+  modes.hidden = ui.step !== 4;
+  modeBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(ui.view !== '2d' && MODES[i][0] === mode)));
+  drawBtn.hidden = ui.step !== 2 || ui.drawing;
+  document.title = doc ? `${doc.name} - ジグソー工房` : 'ジグソー工房 - SVGから3Dプリント用パズルを作る';
   viewBtns.forEach((b, i) => { b.setAttribute('aria-pressed', String(VIEWS[i][0] === ui.view)); b.hidden = VIEWS[i][0] === 'both' && !wide(); });
-  stage.className = ui.view === 'both' ? 'both' : '';
+  stage.className = `${ui.view === 'both' ? 'both ' : ''}step${ui.step}`;
   flat.el.hidden = ui.view === '3d';
   solid.visible = ui.view !== '2d';
   solid.el.hidden = !solid.visible;
   if (shown !== ui.step) {
     shown = ui.step;
-    $('panel').replaceChildren(all[ui.step].el);
-    $('panel').scrollTop = 0;
+    $('panel').replaceChildren(all[ui.step].el, all[ui.step].foot);
+    all[ui.step].el.scrollTop = 0;
   }
   if (ui.step === 1 || doc) all[ui.step].sync();
   tools.sync();
@@ -214,10 +228,10 @@ addEventListener('keydown', (e) => {
   if (cmd && k === 'd') { e.preventDefault(); duplicate(); return; }
   if (cmd || e.altKey) return;
   if (k === 'delete' || k === 'backspace') { e.preventDefault(); removeSelected(); return; }
-  if (k === 'escape') { store.setUi({ selection: [] }); return; }
+  if (k === 'escape') { store.setUi(store.ui.selection.length ? { selection: [] } : { drawing: false }); return; }
   if (k === '[' || k === ']') { store.setUi({ brush: Math.min(40, Math.max(0.5, store.ui.brush + (k === ']' ? 1 : -1))) }); return; }
   const tool = toolKeys.get(k);
-  if (tool) { store.setUi({ tool }); return; }
+  if (tool) { store.setUi({ tool, drawing: true }); return; }
   if (k.startsWith('arrow') && store.ui.selection.length && !t.matches('[role=radio], input')) {
     e.preventDefault();
     const s = e.shiftKey ? 25 : 3, dx = k === 'arrowleft' ? -s : k === 'arrowright' ? s : 0, dy = k === 'arrowup' ? -s : k === 'arrowdown' ? s : 0;

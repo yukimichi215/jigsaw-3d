@@ -40,7 +40,9 @@ export const makeCells = (w: number, h: number, board: Ring[], o: CutOptions): R
     let dir = rand() < 0.5 ? 1 : -1;
     const shift = (rand() - 0.5) * 0.22 * o.jitter, bend = (rand() - 0.5) * 0.09 * o.jitter;
     const tryCurve = (size: number, sh: number, d: number) => {
-      const { unit, knob } = profile(o.tab, Math.min(0.125, (0.1 * o.tabSize * size * cell) / len), sh, bend);
+      // 首が細いと折れやすいので、仕上がりで1.2mmを下回らない太さにする
+      const t = Math.max(o.tab === 'wave' ? 0 : (0.95 + o.gap / 2) / len, Math.min(0.125, (0.1 * o.tabSize * size * cell) / len));
+      const { unit, knob } = profile(o.tab, t, sh, bend);
       const pts: Ring = [];
       for (let i = 0; i < unit.length; i += 2) {
         const u = unit[i], v = unit[i + 1] * d;
@@ -58,9 +60,9 @@ export const makeCells = (w: number, h: number, board: Ring[], o: CutOptions): R
       return true;
     };
     // 首の幅が細すぎる出っぱりは折れるので付けない
-    const minLen = o.tab === 'wave' ? 3 : 8;
+    const minLen = o.tab === 'wave' ? 3 : 5.5;
     if (len < minLen) continue;
-    search: for (const size of [1, 0.88, 0.76, 0.64]) for (const sh of [shift, 0, -shift]) for (let f = 0; f < 2; f++) {
+    search: for (const size of [1, 0.88, 0.76, 0.64, 0.5]) for (const sh of [shift, 0, -shift]) for (let f = 0; f < 2; f++) {
       if (tryCurve(size, sh, dir)) break search;
       dir = -dir;
     }

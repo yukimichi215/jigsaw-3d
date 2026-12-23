@@ -103,14 +103,16 @@ export class Stage2D {
     return [(x - l.ox) / l.scale, (y - l.oy) / l.scale];
   }
 
+  /** まわりの部品の並び。変わったら、絵を収め直す */
+  private around() { return this.topInset() + (store.ui.drawing && store.ui.step === 2 ? 1e4 : 0); }
   fit() {
     if (!store.doc) return;
     const l = this.lay(store.doc), w = this.svg.clientWidth, ht = this.svg.clientHeight;
     if (!w || !ht) return;
     const small = matchMedia('(max-width: 760px)').matches;
-    this.inset = this.topInset();
+    this.inset = this.around();
     this.auto = true;
-    const left = small ? 14 : 82, pad = 40, top = Math.max(small ? 50 : 58, this.inset + 12), bottom = small ? 88 : 62;
+    const left = small ? 14 : store.ui.drawing && store.ui.step === 2 ? 82 : 40, pad = 40, top = Math.max(small ? 50 : 58, this.topInset() + 12), bottom = small ? (store.tool === 'look' ? 44 : 88) : 62;
     this.z = Math.min((w - left - pad) / l.width, Math.max(40, ht - top - bottom) / l.height);
     this.px = left + (w - left - pad - l.width * this.z) / 2;
     this.py = top + (ht - top - bottom - l.height * this.z) / 2;
@@ -132,6 +134,7 @@ export class Stage2D {
     this.svg.style.backgroundPosition = `${this.px}px ${this.py}px`;
     this.drawDims();
     this.drawSelection();
+    this.look();
   }
 
   private size = '';
@@ -139,11 +142,10 @@ export class Stage2D {
     const d = store.doc;
     this.hero.hidden = !!d;
     this.world.toggleAttribute('hidden', !d);
-    (this.el.lastElementChild as HTMLElement).hidden = !d;
-    if (!d) return;
+    if (!d) { this.look(); return; }
     const l = this.lay(d);
     const size = `${l.width.toFixed(1)},${l.height.toFixed(1)}`;
-    if (size !== this.size || !this.fitted || (this.auto && !this.drag && this.topInset() !== this.inset)) { this.size = size; this.fit(); }
+    if (size !== this.size || !this.fitted || (this.auto && !this.drag && this.around() !== this.inset)) { this.size = size; this.fit(); }
     const bd = pathOf(l.board);
     this.boardPath.setAttribute('d', bd);
     this.boardPath.setAttribute('fill', d.settings.baseHex);
@@ -173,8 +175,9 @@ export class Stage2D {
   }
 
   private look() {
-    const t = store.ui.step === 2 ? store.ui.tool : 'none';
-    this.svg.dataset.tool = this.space ? 'pan' : t;
+    this.svg.dataset.tool = this.space ? 'pan' : store.tool;
+    // 手順2では、道具を出していないあいだ、拡大のボタンも出さない。動かしたあとは、戻せるように出す
+    (this.el.lastElementChild as HTMLElement).hidden = !store.doc || (store.tool === 'look' && this.auto);
   }
 
   private drawDims() {
@@ -203,7 +206,7 @@ export class Stage2D {
     return sel.length ? bounds(sel.flatMap((q) => q.rings)) : null;
   }
   private drawSelection() {
-    const b = store.ui.step === 2 && store.ui.tool === 'select' ? this.selBox() : null;
+    const b = store.tool === 'select' ? this.selBox() : null;
     if (!b || !store.doc) { this.over.replaceChildren(); return; }
     const l = this.lay(store.doc), k = 1 / this.z;
     const m: Mat = [l.scale, 0, 0, l.scale, l.ox, l.oy];
@@ -234,7 +237,7 @@ export class Stage2D {
       return;
     }
     if (this.pointers.size > 2) return;
-    const el = e.target as Element, tool = store.ui.step === 2 ? store.ui.tool : 'none';
+    const el = e.target as Element, tool = store.tool;
     const hit = el.getAttribute('data-id'), handle = el.closest('[data-handle]')?.getAttribute('data-handle');
     const start = this.toArt(p);
     let kind: string = tool;
@@ -259,9 +262,9 @@ export class Stage2D {
     const g = this.drag;
     if (!g || g.id !== e.pointerId || !was) return;
     const q = this.toArt(p);
-    if (g.kind === 'pan' || g.kind === 'pick') {
+    if (['pan', 'pick', 'look'].includes(g.kind)) {
       const o = this.toMm(p), st = this.lay(store.doc!), s0 = [g.start[0] * st.scale + st.ox, g.start[1] * st.scale + st.oy];
-      if (g.kind === 'pick' && Math.hypot(o[0] - s0[0], o[1] - s0[1]) * this.z < 6) return;
+      if (g.kind !== 'pan' && Math.hypot(o[0] - s0[0], o[1] - s0[1]) * this.z < 6) return;
       g.kind = 'pan';
       this.px += p[0] - was[0]; this.py += p[1] - was[1];
       this.auto = false;
@@ -301,7 +304,7 @@ export class Stage2D {
   }
 
   private hover(p: [number, number], type: string) {
-    const t = store.ui.tool, on = store.ui.step === 2 && (t === 'brush' || t === 'erase') && type !== 'touch' && !this.space;
+    const t = store.tool, on = (t === 'brush' || t === 'erase') && type !== 'touch' && !this.space;
     const [x, y] = this.toMm(p);
     this.cursor.setAttribute('cx', String(x));
     this.cursor.setAttribute('cy', String(y));
@@ -311,7 +314,7 @@ export class Stage2D {
 
   private drawLive() {
     const g = this.drag!, d = store.doc!, l = this.lay(d);
-    const hex = g.kind === 'erase' ? d.settings.baseHex : d.colors.find((c) => c.id === store.ui.color)?.hex ?? '#888888';
+    const hex = g.kind === 'erase' ? d.settings.baseHex : d.colors.find((c) => c.id === store.ui.color)?.hex ?? d.settings.baseHex;
     const box = g.kind === 'rect' || g.kind === 'ellipse';
     this.live.setAttribute('d', box ? pathOf([this.boxRing(g.kind, g.pts)]) : `M${g.pts.join(' ')}${g.pts.length === 2 ? 'h0.001' : ''}`);
     this.live.setAttribute('fill', box ? hex : 'none');
@@ -345,6 +348,7 @@ export class Stage2D {
         store.setUi({ selection: g.hit === null ? [] : e.shiftKey ? (cur.includes(g.hit) ? cur.filter((i) => i !== g.hit) : [...cur, g.hit]) : [g.hit] });
         break;
       }
+      case 'look': store.setUi({ color: d.shapes.find((x) => x.id === g.hit)?.color ?? null }); break;
       case 'fill': this.fill(g.hit, q); break;
       case 'text': void this.placeText(q); break;
       case 'move': case 'scale': case 'rotate': {
@@ -382,7 +386,7 @@ export class Stage2D {
   private fill(hit: number | null, p: [number, number]) {
     const d = store.doc!, color = store.ui.color;
     const i = d.shapes.findIndex((q) => q.id === hit);
-    if (i < 0) { toast('何もないところは土台の色になります。土台の色は、色の一覧のいちばん下で変えられます。'); return; }
+    if (i < 0) { toast('ここは土台です。一覧の「土台」で色を変えられます。'); return; }
     const sh = d.shapes[i];
     if (sh.color === color) return;
     let shapes: Shape[];

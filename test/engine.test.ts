@@ -235,6 +235,31 @@ test('となり合うピースが重ならない', () => {
   }
 });
 
+test('300個のばらばらでも、となりと引っかかる', () => {
+  const e = engine as unknown as { getPlan(d: Doc): { overlap: number }; loosePieces(p: unknown): number[] };
+  for (const [seed, tab] of [[1, 'classic'], [2, 'classic'], [3, 'angular']] as const) {
+    const plan = e.getPlan(doc({ layout: 'random', tab, count: 300, width: 200, height: 152, seed }));
+    assert.deepEqual(e.loosePieces(plan), [], `番号${seed}`);
+  }
+  // なみは引っかかりがない。調べ方そのものが働いていることも確かめる
+  assert.ok(e.loosePieces(e.getPlan(doc({ tab: 'wave' }))).length > 0);
+});
+
+test('0.1mmほどの細いすき間が、となりの色で埋まらない', () => {
+  // タイルを並べて、すき間から下の色（目地）が見える絵
+  const e = engine as unknown as { getPlan(d: Doc): { tiers: { colors: { id: number; section: { area(): number } }[] }[] } };
+  for (const mm of [0.08, 0.1, 0.13, 0.3]) {
+    const g = mm * 1000 / 140, shapes: Shape[] = [{ id: 1, color: 1, rule: 'nonzero', rings: [[0, 0, 1000, 0, 1000, 750, 0, 750]] }];
+    for (let i = 0; i < 8; i++) for (let j = 0; j < 6; j++) {
+      const x = i * 125 + g / 2, y = j * 125 + g / 2, k = 125 - g;
+      shapes.push({ id: shapes.length + 1, color: 2 + ((i + j) % 2), rule: 'nonzero', rings: [[x, y, x + k, y, x + k, y + k, x, y + k]] });
+    }
+    const d = { ...doc(), artW: 1000, artH: 750, shapes: engine.normalize(shapes, [0, 0, 1000, 750]) };
+    const area1 = e.getPlan({ ...d, settings: { ...d.settings, width: 150, height: 115 } }).tiers.flatMap((t) => t.colors).filter((c) => c.id === 1).reduce((a, c) => a + c.section.area(), 0);
+    assert.ok(area1 > 1400 * mm * 0.8, `${mm}mmの目地が残る（${area1.toFixed(0)}mm²）`);
+  }
+});
+
 test('自動の高さは、どの色も2層以上の差がつく', () => {
   const colors = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, hex: `#${i}${i}4080`, height: 0 }));
   for (const layer of [0.12, 0.2, 0.28]) {
@@ -255,6 +280,7 @@ test('色数の上限に合わせて減らすとき、小さくても目立つ�
     assert.ok(new Set([...m.values(), BASE]).size <= max);
     assert.equal(m.get(2), BASE, '雪は土台の色にまとめる');
     assert.notEqual(m.get(3), m.get(0), '太陽は空に溶けない');
+    assert.ok(![1, 4].includes(m.get(7)!), '黄色を青や緑にしない');
   }
 });
 

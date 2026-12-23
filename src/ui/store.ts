@@ -8,6 +8,8 @@ export interface Ui {
   step: Step;
   view: View;
   tool: Tool;
+  /** 絵の道具を出しているか。出していないときは、絵を押すとその色を選ぶ */
+  drawing: boolean;
   color: number | null;
   selection: number[];
   /** 筆の太さ、文字の大きさ(mm) */
@@ -18,6 +20,8 @@ export interface Ui {
   bold: boolean;
   fillScope: 'part' | 'shape' | 'color';
   notes: string[];
+  /** 開く前の作業。お知らせから戻れるようにする */
+  prev: Doc | null;
 }
 
 type Listener = () => void;
@@ -26,8 +30,8 @@ class Store {
   doc: Doc | null = null;
   layout: LayoutResult | null = null;
   ui: Ui = {
-    step: 1, view: '2d', tool: 'fill', color: null, selection: [], brush: 4, textSize: 16,
-    text: 'なまえ', font: 'round', bold: true, fillScope: 'part', notes: [],
+    step: 1, view: '2d', tool: 'fill', drawing: false, color: null, selection: [], brush: 4, textSize: 16,
+    text: 'なまえ', font: 'round', bold: true, fillScope: 'part', notes: [], prev: null,
   };
   private past: (Doc | null)[] = [];
   private future: (Doc | null)[] = [];
@@ -55,7 +59,7 @@ class Store {
     this.tag = '';
     this.future = [];
     this.layout = null;
-    this.ui = { ...this.ui, selection: [], color: doc?.colors[0]?.id ?? null, notes: [] };
+    this.ui = { ...this.ui, selection: [], color: doc?.colors[0]?.id ?? null, notes: [], prev: null, drawing: false };
     this.emit();
   }
   /** 変更を記録する。tag が同じ変更が続くあいだは、1回の取り消しで戻せる */
@@ -77,9 +81,11 @@ class Store {
     if (!doc) { this.ui.selection = []; this.ui.step = 1; this.emit(); return; }
     const ids = new Set(doc.shapes.map((s) => s.id));
     this.ui.selection = this.ui.selection.filter((i) => ids.has(i));
-    if (this.ui.color === null || !doc.colors.some((c) => c.id === this.ui.color)) this.ui.color = doc.colors[0]?.id ?? null;
+    if (this.ui.color !== null && !doc.colors.some((c) => c.id === this.ui.color)) this.ui.color = doc.colors[0]?.id ?? null;
     this.emit();
   }
+  /** いま使っている絵の道具 */
+  get tool(): Tool | 'look' | 'none' { return this.ui.step !== 2 ? 'none' : this.ui.drawing ? this.ui.tool : 'look'; }
   settings(p: Partial<Settings>) {
     if (this.doc) this.commit({ ...this.doc, settings: { ...this.doc.settings, ...p } }, 'set:' + Object.keys(p).join());
   }

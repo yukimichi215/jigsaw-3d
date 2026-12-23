@@ -7,7 +7,7 @@ import { toast } from './dom.ts';
 import { engine } from './engine.ts';
 import { store } from './store.ts';
 
-const MAX_COLORS = 10;
+const MAX_COLORS = 12;
 
 /** 線どうしの交わりが多すぎる絵は、計算の途中で画面ごと落ちるおそれがある。先に見積もって断る */
 const tooHeavy = (r: Imported): boolean => {
@@ -62,8 +62,8 @@ const openArt = async (r: Imported, name: string) => {
   colors = autoHeights({ shapes, colors }, 'front', base.layer);
   const prev = store.doc;
   store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) } }));
-  store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'fill', notes });
-  announce(name, prev);
+  store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'fill', notes, prev });
+  if (!notes.length) announce(name, prev);
 };
 
 /** プリンターに関する設定は、次に新しい絵を開いたときも引き継ぐ */
@@ -85,7 +85,11 @@ const fresh = (): Settings => {
 
 /** 別の絵を開いたとき、前の作業に戻れることを知らせる */
 const announce = (name: string, prev: Doc | null) => {
-  if (prev) toast(`「${name}」を開きました。前の作業には戻せます。`, { label: '前の作業に戻す', run: () => { while (store.canUndo && store.doc !== prev) store.undo(); } }, 12000);
+  if (prev) toast(`「${name}」を開きました。前の作業には戻せます。`, { label: '前の作業に戻す', run: () => goBack(prev) }, 12000);
+};
+export const goBack = (prev: Doc) => {
+  while (store.canUndo && store.doc !== prev) store.undo();
+  store.setUi({ notes: [], prev: null });
 };
 
 export const wide = () => matchMedia('(min-width: 1180px)').matches;
@@ -102,7 +106,7 @@ export const openBlank = () => {
   ];
   const prev = store.doc;
   store.open(sized({ name: 'パズル', artW: 1000, artH: 750, shapes: [], colors, settings: fresh() }));
-  store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'brush', color: 1 });
+  store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'brush', drawing: true, color: 1 });
   announce('白い板', prev);
 };
 

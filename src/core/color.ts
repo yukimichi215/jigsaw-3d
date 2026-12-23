@@ -26,6 +26,13 @@ export const colorDist = (a: string, b: string) => {
   return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 };
 
+/** 置き換えたときの違和感。黄色が緑になるような色合いの変化は、薄くなるだけの変化より目立つので、遠くみなす */
+const shift = (from: string, to: string) => {
+  const p = lab(from), q = lab(to), a = Math.hypot(p[1], p[2]), b = Math.hypot(q[1], q[2]);
+  const cos = a && b ? (p[1] * q[1] + p[2] * q[2]) / (a * b) : 1;
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) + Math.min(a, b) * Math.max(0, 0.75 - cos) * 1.5;
+};
+
 /** 似た色どうしをまとめて max 色まで減らす。weight は面積の割合。戻り値は「元の色 → まとめ先」 */
 export const mergeColors = (colors: { id: number; hex: string }[], weight: Map<number, number>, max: number): Map<number, number> => {
   const all = colors.map((c) => ({ id: c.id, p: lab(c.hex), w: weight.get(c.id) ?? 0 })).sort((a, b) => b.w - a.w);
@@ -76,7 +83,7 @@ export const pickColors = (colors: { id: number; hex: string }[], weight: Map<nu
   for (const [from, to] of first) w.set(to, (w.get(to) ?? 0) + (weight.get(from) ?? 0));
   const left = colors.filter((c) => w.has(c.id)), n = left.length, all = [...left.map((c) => c.hex), base];
   // 広い色ほど、また色がちがって見えるほど、まとめたときの損が大きい。小さな目立つ色が消えないよう、面積の差は控えめに効かせる
-  const loss = left.map((c) => all.map((h) => Math.sqrt(w.get(c.id)!) * colorDist(c.hex, h) ** 2));
+  const loss = left.map((c) => all.map((h) => Math.sqrt(w.get(c.id)!) * shift(c.hex, h) ** 2));
   let best = Infinity, set: number[] = [];
   const total = (s: number[]) => loss.reduce((sum, l) => sum + s.reduce((m, k) => Math.min(m, l[k]), l[n]), 0);
   const walk = (from: number, s: number[]) => {
