@@ -1,0 +1,36 @@
+{
+  "note": "npmのmanifold-3dから必要なファイルだけを無改変で取り込んだもの。本体が不要な部品を約40個連れてくるのを避けるため。",
+  "packages": [
+    {
+      "name": "manifold-3d",
+      "version": "3.5.5",
+      "integrity": "sha512-IinnMlac/DNvde+nJTqxmqeyAA9fmFVZ9Vupqgl5juXLbh0lw5KNaPIh8BEwWIORu240D5YvH0FGw9f10uW7Yg=="
+    }
+  ],
+  "files": [
+    {
+      "path": "manifold/manifold.js",
+      "sha256": "ca3c8a88df63bb3083013d1eb7f700bf23216594f6e98a2566e34f55d7341ce8"
+    },
+    {
+      "path": "manifold/manifold.wasm",
+      "sha256": "b172438703ef72dea983481a9a0328d43a9f09e224f6ab093e7bbc99f4372314"
+    },
+    {
+      "path": "manifold/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    },
+    {
+      "path": "manifold/manifold.d.ts",
+      "sha256": "8a6361fc0a1fb026551d4aed06128681b68f386ed53bd71cabb6d93c1f9789ce"
+    },
+    {
+      "path": "manifold/manifold-encapsulated-types.d.ts",
+      "sha256": "a0a059ef8feb755c63a31c4bd4c81d5cd96bb385dbdc170bad7281f445049b32"
+    },
+    {
+      "path": "manifold/manifold-global-types.d.ts",
+      "sha256": "8e123edd26ecb1638c3620049ef61137e861430842dda62d7fd4532b98647179"
+    }
+  ]
+}

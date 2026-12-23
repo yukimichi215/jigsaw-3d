@@ -1,0 +1,24 @@
+{
+  "name": "jigsaw-3d",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SVGから3Dプリンター用のジグソーパズルを作るウェブツール",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test \"test/*.test.ts\"",
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/build.mjs --serve",
+    "verify": "node scripts/verify-deps.mjs"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,142 @@
+/** 閉じた輪郭。[x0,y0,x1,y1,...] の並び */
+export type Ring = number[];
+export type FillRule = 'nonzero' | 'evenodd';
+
+/** 絵を構成する図形。後ろにあるものほど手前に重なる */
+export interface Shape {
+  id: number;
+  rings: Ring[];
+  rule: FillRule;
+  /** 色の番号。null は消しゴム（土台が見える） */
+  color: number | null;
+  /** 取り込み時だけ使う切り抜き。整形後はなくなる */
+  clips?: { rings: Ring[]; rule: FillRule }[];
+}
+
+export interface Color {
+  id: number;
+  hex: string;
+  /** 土台の上面からの高さ(mm)。負の値は彫り込み */
+  height: number;
+}
+
+export type BoardShape = 'rect' | 'round' | 'ellipse' | 'hex' | 'heart' | 'silhouette';
+export type CutLayout = 'grid' | 'random';
+export type TabStyle = 'classic' | 'angular' | 'wave';
+
+export interface Settings {
+  board: BoardShape;
+  /** 完成サイズ(mm) */
+  width: number;
+  height: number;
+  lockRatio: boolean;
+  /** 絵のまわりの余白(mm) */
+  margin: number;
+  fit: 'contain' | 'cover';
+  /** 土台の厚み(mm) */
+  base: number;
+  baseHex: string;
+  layout: CutLayout;
+  tab: TabStyle;
+  count: number;
+  seed: number;
+  /** 出っぱりの大きさ 0.6〜1.4 */
+  tabSize: number;
+  /** 不ぞろいさ 0〜1 */
+  jitter: number;
+  /** となり合うピースの間のすき間(mm) */
+  gap: number;
+  /** 印刷の1層の厚み(mm) */
+  layer: number;
+  nozzle: number;
+  /** 底面のふちを引っ込める量(mm) */
+  foot: number;
+  /** 細い線をノズル幅まで太らせる */
+  thicken: boolean;
+  numbers: boolean;
+  tray: boolean;
+  trayWall: number;
+  trayGuide: boolean;
+  bedW: number;
+  bedD: number;
+}
+
+export interface Doc {
+  name: string;
+  artW: number;
+  artH: number;
+  shapes: Shape[];
+  colors: Color[];
+  settings: Settings;
+}
+
+/** 平面での分割結果。単位はmm、yは下向き */
+export interface LayoutResult {
+  board: Ring[];
+  pieces: Ring[][];
+  /** 絵の座標からmmへの変換 */
+  scale: number;
+  ox: number;
+  oy: number;
+  width: number;
+  height: number;
+}
+
+export interface Part {
+  /** 色の番号。-1 は土台 */
+  color: number;
+  /** 三角形ごとに9個の数 */
+  pos: Float32Array;
+}
+
+export interface PieceModel {
+  parts: Part[];
+  cx: number;
+  cy: number;
+  /** [minX, minY, maxX, maxY] */
+  box: [number, number, number, number];
+}
+
+export interface BuildResult {
+  pieces: PieceModel[];
+  tray: PieceModel | null;
+  width: number;
+  height: number;
+  top: number;
+}
+
+export type Level = 'ok' | 'warn' | 'bad';
+export interface Check {
+  level: Level;
+  title: string;
+  detail: string;
+  /** 該当するピースの番号（0始まり） */
+  pieces?: number[];
+}
+
+export interface Inspection {
+  checks: Check[];
+  pieceCount: number;
+  plates: number;
+  volume: number;
+  trayVolume: number;
+  size: [number, number, number];
+  minPiece: number;
+  /** 色替え印刷の手順。できない場合は null */
+  swaps: { z: number; layer: number; hex: string }[] | null;
+}
+
+export type ExportKind = 'stl-plates' | 'stl-assembled' | 'stl-pieces' | 'stl-colors' | '3mf' | 'stl-tray' | 'stl-fit';
+export interface ExportFile {
+  name: string;
+  data: Uint8Array<ArrayBuffer>;
+  mime: string;
+}
+
+export const DEFAULTS: Settings = {
+  board: 'round', width: 150, height: 150, lockRatio: true, margin: 5, fit: 'contain',
+  base: 3, baseHex: '#f4f1e8',
+  layout: 'grid', tab: 'classic', count: 24, seed: 1, tabSize: 1, jitter: 0.5,
+  gap: 0.2, layer: 0.2, nozzle: 0.4, foot: 0.15, thicken: true, numbers: false,
+  tray: true, trayWall: 4, trayGuide: false, bedW: 220, bedD: 220,
+};
