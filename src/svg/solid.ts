@@ -17,10 +17,10 @@ export const solids = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: boole
     for (let v = -r; v <= r && ok; v++) for (let u = -r; u <= r; u++) if (gap(rgb, 4 * i, rgb, 4 * (i + v * w + u)) > near) { ok = 0; break; }
     flat[i] = ok;
   }
-  const out: Solid[] = [], mine = new Int32Array(w * h).fill(-1);
+  const out: Solid[] = [], cores: { hex: RGB; at: number[] }[] = [], mine = new Int32Array(w * h).fill(-1);
   for (let s = 0; s < flat.length; s++) {
     if (!flat[s]) continue;
-    const list = [s], id = out.length, tally = new Tally();
+    const list = [s], tally = new Tally();
     flat[s] = 0;
     for (let q = 0; q < list.length; q++) {
       const i = list[q];
@@ -28,22 +28,29 @@ export const solids = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: boole
       for (const d of [-1, 1, -w, w]) if (flat[i + d] && gap(rgb, 4 * s, rgb, 4 * (i + d)) < wide) { flat[i + d] = 0; list.push(i + d); }
     }
     if (list.length < (jpeg ? 3 : 6)) continue;
-    // 芯からつながっている、ほぼ同じ色の画素も入れる。JPEGの小さなかたまりは、乱れのせいで芯がいくつかに分かれる。
-    // 茶色の線と茶色の塗りのような、似ているがちがう色どうしは、平らな所の色を細かく見て分ける
-    const hex = tally.middle(), at = list;
-    let middle = list.length;
-    for (const i of at) mine[i] = id;
+    const id = cores.length;
+    for (const i of list) mine[i] = id;
+    cores.push({ hex: tally.middle(), at: list });
+  }
+  // 芯からつながっている、ほぼ同じ色の画素も入れる。JPEGの小さなかたまりは、乱れのせいで芯がいくつかに分かれる。
+  // 茶色の線と茶色の塗りのような、似ているがちがう色どうしが混ざらないよう、広い芯の平らな画素は取り込まない
+  const seen = new Int32Array(w * h).fill(-1), wideness = cores.map((c) => c.at.length);
+  cores.forEach(({ hex, at }, id) => {
+    let core = at.length;
     for (let q = 0; q < at.length; q++) {
       const i = at[q], x = i % w;
       for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
-        if (j < 0 || j >= flat.length || mine[j] === id || gap(rgb, 4 * j, hex, 0) >= (flat[j] ? near : loose)) continue;
-        mine[j] = id; middle += flat[j]; flat[j] = 0; at.push(j);
+        if (j < 0 || j >= flat.length || mine[j] === id || seen[j] === id) continue;
+        const other = mine[j];
+        if (gap(rgb, 4 * j, hex, 0) >= (other >= 0 ? near : loose) || (other >= 0 && wideness[other] > core)) continue;
+        seen[j] = id; at.push(j);
+        if (other >= 0) core++;
       }
     }
     // 細い線は、線として調べて引き直す（strokes）
-    if (at.length < LEAST || (!jpeg && middle < at.length * 0.35)) continue;
-    out.push({ hex, at, flat: middle });
-  }
+    if (at.length < LEAST || (!jpeg && core < at.length * 0.35)) return;
+    out.push({ hex, at, flat: core });
+  });
   return out;
 };
 
