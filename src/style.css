@@ -212,6 +212,10 @@ h4 { font-size: 14px; }
 .swaps { list-style: none; padding: 0; margin: 10px 0; display: grid; gap: 7px; font-size: 14px; }
 .swaps li { display: flex; align-items: center; gap: 9px; }
 
+/* OFUSEのロゴは白い背景に置き、幅90px以上、まわりに文字の間隔（幅の約1割）以上を空ける */
+.ofuse { display: flex; flex-wrap: wrap; align-items: center; width: fit-content; margin: 14px auto 0; padding: 2px 0; border-radius: 6px; color: var(--soft); font-size: 13px; text-decoration: none; }
+.ofuse img { box-sizing: content-box; width: 98px; height: auto; padding: 12px; }
+.ofuse:hover span { text-decoration: underline; }
 #toast { position: absolute; z-index: 20; left: 50%; bottom: 62px; translate: -50%; width: max-content; display: flex; gap: 14px; align-items: center; max-width: min(560px, calc(100% - 24px)); padding: 11px 18px; border-radius: 8px; background: var(--ink); color: #fff; box-shadow: 0 6px 24px #0006; }
 #toast button { border: 0; background: none; color: var(--yellow); font-weight: 700; white-space: nowrap; }
 #drop { position: fixed; z-index: 10; inset: 10px; display: grid; place-items: center; border: 4px dashed var(--yellow); border-radius: 14px; background: #12473fe0; color: #fff; font-size: 24px; pointer-events: none; }

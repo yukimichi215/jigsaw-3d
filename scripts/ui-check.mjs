@@ -70,6 +70,28 @@ const jobs = {
       assert.equal(await p.locator('button.save:visible').count(), 1, '最初に見える保存は1つ');
     }));
   },
+  async OFUSEへのリンク() {
+    await Promise.all([[1280, 800], [390, 844]].map(async ([width, height]) => {
+      const p = await open({ viewport: { width, height }, ...(width < 500 ? { hasTouch: true, isMobile: true } : {}) });
+      const link = p.locator('a.ofuse'), logo = link.locator('img');
+      await link.scrollIntoViewIfNeeded();
+      await seen(p, 'a.ofuse');
+      await logo.evaluate((e) => e.decode());
+      const [w, h, pad] = await logo.evaluate((e) => { const c = getComputedStyle(e); return [parseFloat(c.width), parseFloat(c.height), parseFloat(c.paddingLeft)]; });
+      assert.ok(w >= 90 && Math.abs(w / h - 784.14 / 128.67) < 0.1 && pad >= w * 0.1, `ロゴの大きさと余白 ${w}×${h}、${pad}`);
+      await p.screenshot({ path: `${OUT}/ofuse-${width}.png` });
+      // 外へは出さず、開こうとした行き先だけを見る
+      const asked = [];
+      await p.context().route(/^https:/, (r) => { asked.push([r.request().url(), r.request().headers().referer]); return r.fulfill({ contentType: 'text/html', body: 'ok' }); });
+      const [tab] = await Promise.all([p.waitForEvent('popup'), link.click()]);
+      await tab.waitForURL('https://ofuse.me/yukimichi');
+      assert.deepEqual(asked, [['https://ofuse.me/yukimichi', undefined]]);
+      assert.equal(await tab.evaluate(() => window.opener), null);
+      await p.click('.samples button');
+      await p.waitForSelector('.canvas2d [data-id]');
+      assert.equal(await p.locator('a.ofuse:visible').count(), 0, '作っている途中には出さない');
+    }));
+  },
   async 小さいJPEG() {
     const p = await open({ viewport: { width: 1280, height: 800 } });
     const colors = ['#bfe3ff', '#6cbf5a', '#e8443a', '#fff3d0', '#f7c62f', '#111111'];

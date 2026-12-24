@@ -149,7 +149,9 @@ const stepArt = (): Panel => {
     }, h('img', { src: `samples/${id}.svg`, alt: '', width: 120, height: 90 }), h('span', {}, name))))),
     h('div', { class: 'btns wide' },
       h('button', { type: 'button', onclick: openBlank }, icon('brush'), '白い板に描く'),
-      h('button', { type: 'button', onclick: pickFile, title: '保存しておいた「〜.jigsaw.json」を選びます' }, icon('folder'), '続きから始める')));
+      h('button', { type: 'button', onclick: pickFile, title: '保存しておいた「〜.jigsaw.json」を選びます' }, icon('folder'), '続きから始める')),
+    // 押したときだけ、新しいタブで開く。ロゴは公式の素材のまま使う（決まりは docs/design.md）
+    h('a', { class: 'ofuse', href: 'https://ofuse.me/yukimichi', target: '_blank', rel: 'noopener noreferrer' }, h('span', {}, '作者へファンレターを送る'), h('img', { src: 'ofuse-logo.svg', alt: 'OFUSE（新しいタブで開きます）', width: 98, height: 16 })));
   return { el, foot: bottom, sync: () => { bottom.hidden = !store.doc; } };
 };
 

@@ -31,3 +31,6 @@ node scripts/ui-check.mjs   # 画面の自動操作（npm start で起動し、p
 - [要件のまとめ](docs/requirements.md)
 - [仕組み](docs/design.md)
 - [ライブラリの安全確認の記録](docs/libraries.md)
+
+## OFUSEのロゴについて
+`public/ofuse-logo.svg` は株式会社Soziが提供する公式素材で、作者の[OFUSE](https://ofuse.me/yukimichi)への案内にだけ使っています。このツールの一部として自由に使えるものではないので、使うときは[OFUSE](https://ofuse.me/)の公式素材を入手し、その利用条件に従ってください。OFUSEがこのツールを推奨しているわけではありません。
