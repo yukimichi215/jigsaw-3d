@@ -78,6 +78,10 @@
 - 作者のOFUSEへのリンクは、「絵を選ぶ」のいちばん下に1つだけ置く。作っている途中の画面には出さない。押さない限り通信しない。ロゴ（`public/ofuse-logo.svg`）は公式素材のままで、色や形を変えず、白い背景、幅90px以上、まわりに文字の間隔以上の余白で使う。
 - これらは `scripts/ui-check.mjs` の「画面の見やすさ」と「OFUSEへのリンク」で確かめる。
 
+## 公開
+- 公開先は https://yukimichi215.github.io/jigsaw-3d/ （GitHub Pages）。公開のしかたの決まりは RULES.md。
+- GitHub Pages では、独自のヘッダー（`frame-ancestors`、`X-Content-Type-Options`）を付けられない。埋め込みは `src/main.ts` の先頭で止める。`nosniff` の代わりはないが、利用者のファイルを置くサーバーではなく、プログラムは正しい種類で配られたときだけ動く書き方（module）なので、影響は小さい。
+
 ## 寸法の初期値
 | 項目 | 値 | 理由 |
 |---|---|---|

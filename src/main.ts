@@ -8,6 +8,13 @@ import { Stage2D } from './ui/stage2d.ts';
 import { Stage3D } from './ui/stage3d.ts';
 import { store, type Step, type View } from './ui/store.ts';
 
+// ほかのサイトの中に埋め込まれたときは使わせない（だまして押させる仕掛けを防ぐ）。
+// 公開先では frame-ancestors のヘッダーを付けられないので、画面の側で止める
+if (self !== top) {
+  document.body.replaceChildren(h('p', { class: 'framed' }, h('a', { href: location.href, target: '_blank', rel: 'noopener noreferrer' }, 'ジグソー工房を新しいタブで開く')));
+  throw new Error('埋め込みでは動かしません');
+}
+
 const $ = (id: string) => document.getElementById(id)!;
 const flat = new Stage2D(), solid = new Stage3D();
 const tools = toolbar(), options = toolOptions();

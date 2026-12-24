@@ -70,6 +70,17 @@ const jobs = {
       assert.equal(await p.locator('button.save:visible').count(), 1, '最初に見える保存は1つ');
     }));
   },
+  async 埋め込みを止める() {
+    const p = await open();
+    // 別のサイトに見立てて、違うアドレスのページの中に入れる
+    const outside = 'http://127.0.0.1:9/';
+    await p.route(outside, (r) => r.fulfill({ contentType: 'text/html', body: `<iframe src="${URL_}" width="900" height="600"></iframe>` }));
+    p.removeAllListeners('console'); p.removeAllListeners('pageerror'); p.removeAllListeners('request');
+    await p.goto(outside);
+    const f = p.frameLocator('iframe');
+    await f.locator('.framed a').waitFor();
+    assert.equal(await f.locator('button').count(), 0);
+  },
   async OFUSEへのリンク() {
     await Promise.all([[1280, 800], [390, 844]].map(async ([width, height]) => {
       const p = await open({ viewport: { width, height }, ...(width < 500 ? { hasTouch: true, isMobile: true } : {}) });
