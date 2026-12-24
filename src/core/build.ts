@@ -1,7 +1,7 @@
 import type { CrossSection, ManifoldToplevel } from '../../vendor/manifold/manifold.d.ts';
 import { boardRing } from './board.ts';
 import { mergeColors, pickColors } from './color.ts';
-import { makeCells } from './cut.ts';
+import { artLines, makeCells } from './cut.ts';
 import { digitRings } from './digits.ts';
 import { auditStl, stl, threeMF, type Audit, type ColoredItem, type Mesh, type Placed } from './formats.ts';
 import { area, bounds, hitBox, inRings, ringsDist, thin, EMPTY_BOX, type Box } from './geom.ts';
@@ -531,12 +531,14 @@ export class Engine {
     this.progress('ピースに分けています', 0);
     const boardRings = this.rings(board);
     const edge = boardRings.map((r) => thin([...r, r[0], r[1]], 0.08).slice(0, -2));
+    const art = s.dodge ? artLines([...whole.values()].flatMap((c) => this.rings(c)), W, H) : undefined;
     let shrunk: CS[] = [], cutArea = 0, split = 1, overlap = 0;
+    let best: { weak: number; shrunk: CS[]; cutArea: number; overlap: number } | null = null, sound = 0;
     const outers = (f: CS) => this.rings(f).filter((r) => area(r) > 0);
     // 分割線が重なってピースどうしが重なる場合や、くびれてちぎれたピースがある場合は、利用者に頼まず自動でやり直す
     for (let k = 0; k < 8 && (Math.abs(cutArea - 1) > 0.002 || split || overlap > 0.05); k++) {
       const cells = makeCells(W, H, edge, {
-        layout: s.layout, tab: s.tab, count: s.count, seed: s.seed + k * 7919, tabSize: s.tabSize, jitter: s.jitter, gap: s.gap,
+        layout: s.layout, tab: s.tab, count: s.count, seed: s.seed + k * 7919, tabSize: s.tabSize, jitter: s.jitter, gap: s.gap, art,
       });
       const frags = this.fragments(cells, board, s);
       // 面積の合計だけでは、重なりと欠けが打ち消し合って見逃す。重なりは直接調べる
@@ -544,7 +546,14 @@ export class Engine {
       cutArea = frags.reduce((q, f) => q + f.area(), 0) / board.area();
       shrunk = frags.map((f) => this.simple(this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY), 0.004)).filter((f) => f.area() > 1);
       split = shrunk.filter((f) => outers(f).length > 1).length;
+      if (!s.dodge || Math.abs(cutArea - 1) > 0.002 || split || overlap > 0.05) continue;
+      // できたピースを、書き出し前の検査と同じ方法で調べ、折れやすいものがあれば、別の分け方も試して少ないほうを使う
+      const weak = this.weakPieces(shrunk).length;
+      if (!best || weak < best.weak) best = { weak, shrunk, cutArea, overlap };
+      if (!weak || ++sound > 3) break;
+      split = 1;
     }
+    if (best) { ({ shrunk, cutArea, overlap } = best); }
     const pieces = shrunk
       // どうしてもちぎれるときは、いちばん大きいかたまりだけを残す
       .map((f) => {
@@ -952,6 +961,15 @@ export class Engine {
     return this.grow(this.cs(out), gap + 0.05);
   }
 
+  /** 幅が1.2mmより細い所のある、折れやすいピース */
+  private weakPieces(pieces: CS[]): number[] {
+    return pieces.flatMap((p, i) => {
+      const parts = this.grow(p, -0.6).decompose(), n = parts.filter((q) => q.area() > 0.3).length;
+      for (const q of parts) q.delete();
+      return n > 1 ? [i] : [];
+    });
+  }
+
   /** どのとなりとも引っかからないピース。となりから離す向きに少し動かしてみて、ぶつからない向きがあれば外れるとみなす */
   private loosePieces(plan: Plan): number[] {
     const list = plan.pieces.map((p) => this.simple(p, 0.02)), boxes = list.map(box), held = new Uint8Array(list.length);
@@ -993,12 +1011,7 @@ export class Engine {
       const tiny = dims.flatMap((d, i) => (d < 8 ? [i] : []));
       if (tiny.length) add('warn', `小さすぎるピースが${tiny.length}個あります`, '8mm未満のピースは、なくしたり折れたりしやすくなります。ピースの数を減らすか、サイズを大きくしてください。', tiny);
 
-      const neck: number[] = [];
-      plan.pieces.forEach((p, i) => {
-        const e = this.grow(p, -0.6), parts = e.decompose();
-        if (parts.filter((q) => q.area() > 0.3).length > 1) neck.push(i);
-        for (const q of parts) q.delete();
-      });
+      const neck = this.weakPieces(plan.pieces);
       if (neck.length) add('warn', `折れやすいピースが${neck.length}個あります`, '幅1.2mmより細い部分があります。ピースの数を減らすか、分け方を変えてください。', neck);
       else add('ok', 'ピースに折れやすい部分はありません', '細いところでも1.2mm以上の幅があります。');
 

@@ -365,7 +365,7 @@ const stepCut = (): Panel => {
         { v: 'grid', t: '縦横にそろえる', pic: pic('M4 4h32v24H4zM15 4v24M25 4v24M4 12h32M4 20h32') },
         { v: 'random', t: 'ばらばら', pic: pic('M4 4h32v24H4zM14 4l3 9-13 5M17 13l10-2 3-7M27 11l3 9 6 1M30 20l-9 8M17 13l0 8-4 7') }]),
       slider(syncs, { label: 'ピースの数', key: 'count', step: 1, max: 150, unit: '個' }), count,
-      h('button', { type: 'button', class: 'dice', onclick: () => store.commit({ ...store.doc!, settings: { ...S(), seed: 1 + Math.floor(Math.random() * 999999) } }) }, icon('dice'), 'ちがう分け方にする')),
+      h('button', { type: 'button', class: 'dice', onclick: () => store.commit({ ...store.doc!, settings: { ...S(), dodge: true, seed: 1 + Math.floor(Math.random() * 999999) } }) }, icon('dice'), 'ちがう分け方にする')),
     section('パズルの形と大きさ',
       choice<BoardShape>(syncs, 'パズルの形', () => S().board, (v) => store.settings({ board: v }), [
         { v: 'round', t: '角丸', pic: pic('M9 5h22a4 4 0 014 4v14a4 4 0 01-4 4H9a4 4 0 01-4-4V9a4 4 0 014-4z') },

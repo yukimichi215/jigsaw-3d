@@ -48,6 +48,8 @@ export interface Settings {
   tabSize: number;
   /** 不ぞろいさ 0〜1 */
   jitter: number;
+  /** 絵の線に沿わないように、分割線の位置を選ぶ。これがなかったころの作業ファイルでは false にして、同じ分け方を保つ */
+  dodge: boolean;
   /** となり合うピースの間のすき間(mm) */
   gap: number;
   /** 印刷の1層の厚み(mm) */
@@ -156,7 +158,7 @@ export interface ExportFile {
 export const DEFAULTS: Settings = {
   board: 'round', width: 150, height: 150, lockRatio: true, ratio: 1, margin: 5, fit: 'contain',
   base: 3, baseHex: '#f4f1e8',
-  layout: 'grid', tab: 'classic', count: 24, seed: 1, tabSize: 1, jitter: 0.5,
+  layout: 'grid', tab: 'classic', count: 24, seed: 1, tabSize: 1, jitter: 0.5, dodge: true,
   gap: 0.2, layer: 0.2, nozzle: 0.4, foot: 0.15, thicken: true, numbers: false,
   tray: true, trayWall: 4, trayGuide: false, bedW: 220, bedD: 220,
 };

@@ -151,7 +151,8 @@ export const parseProject = (text: string): Doc => {
       ? { value: t.value.slice(0, 200), font: t.font.slice(0, 20), bold: !!t.bold, mat: t.mat } : null;
     return { id: num(s.id, 1, 1e9), rings: s.rings, rule: s.rule === 'evenodd' ? 'evenodd' : 'nonzero', color: s.color, ...(text ? { text } : {}) };
   });
-  const st = { ...DEFAULTS } as Record<string, unknown>;
+  // 分割線が絵の線をよける前に保存したファイルは、前と同じ分け方で開く
+  const st = { ...DEFAULTS, dodge: false } as Record<string, unknown>;
   const lists: Partial<Record<keyof Settings, string[]>> = {
     board: ['rect', 'round', 'ellipse', 'hex', 'heart', 'silhouette'], layout: ['grid', 'random'], tab: ['classic', 'angular', 'wave'], fit: ['contain', 'cover'],
   };
