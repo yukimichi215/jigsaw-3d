@@ -17,6 +17,9 @@ const SAME = 12;
 /** 証拠の画素とみなす、色の差 */
 const PURE = 9;
 
+/** 証拠の色を探す範囲（元の画素の数） */
+const FAR = 18;
+
 /** 色 c を、候補の2色の混ざりとして説明する。to は多いほうの色、share はその割合、side はもう片方の色、off は説明しきれない差 */
 const mixed = (c: RGB, near: number[], colors: RGB[]): { to: number; side: number; share: number; off: number } => {
   let to = near[0] ?? -1, side = to, share = 1, best = near.length === 1 ? apart(c, colors[to]) ** 2 : Infinity;
@@ -87,6 +90,7 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
   }
   for (const [i, l] of more) known[i] = l;
   let odd = 0;
+  const odds = jpeg ? 60 : 30;
   const n = w * h, label = new Int8Array(n).fill(-1), side = new Int8Array(n).fill(-1), share = new Float32Array(n).fill(1), k = w / W, near: number[] = [], seen = new Uint8Array(limit + 1);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
@@ -95,19 +99,23 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
     const own = known[Y * W + X];
     if (own >= 0 && gap(rgb, o, colors[own], 0) < PURE * loose) { label[i] = own; continue; }
     // 近くの証拠の色を集める。見つかるまで範囲を広げる
-    near.length = 0;
-    for (let r = 2; r <= 6 && near.length < 2; r++) {
+    let m = { to: -1, side: -1, share: 1, off: Infinity };
+    for (let r = 2; r <= FAR; r += r < 6 ? 1 : 3) {
+      const had = near.length;
       near.length = 0;
       seen.fill(0);
       for (let v = Math.max(0, Y - r); v <= Math.min(H - 1, Y + r); v++) for (let u = Math.max(0, X - r); u <= Math.min(W - 1, X + r); u++) {
         const l = known[v * W + u];
         if (l >= 0 && !seen[l]) { seen[l] = 1; near.push(l); }
       }
+      if (!near.length && r >= 6) break;
+      // 6画素より先は、1色だけでは説明できない画素のときだけ探す。とても細い線では、本来の色の画素がまばらにしかない
+      if (near.length && (near.length > 1 || r >= 6) && (r <= 6 || near.length > had)) m = mixed([rgb[o], rgb[o + 1], rgb[o + 2]], near, colors);
+      if (near.length > 1 || (r >= 6 && near.length && m.off <= odds)) break;
     }
-    if (!near.length) { odd++; continue; }
-    const m = mixed([rgb[o], rgb[o + 1], rgb[o + 2]], near, colors);
+    if (m.to < 0) { odd++; continue; }
     label[i] = m.to;
-    if (m.off > (jpeg ? 60 : 30)) { odd++; continue; }
+    if (m.off > odds) { odd++; continue; }
     side[i] = m.side;
     share[i] = m.share;
   }
