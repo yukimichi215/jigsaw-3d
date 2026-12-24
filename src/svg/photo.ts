@@ -678,7 +678,8 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
           was += apart(rgb, colors[b]);
           now += apart(rgb, exact![l]);
         });
-        if (used.size - (used.has(-1) ? 1 : 0) > COLORS || now > was || (now > was * 0.5 && fit(label, exact) > fit(before, colors) * 1.1 + 150)) { label = before; exact = colors; sound = null; }
+        const old = fit(before, colors), next = fit(label, exact);
+        if (used.size - (used.has(-1) ? 1 : 0) > COLORS || (now > was && next > old) || (now > was * 0.5 && next > old * 1.1 + 150)) { label = before; exact = colors; sound = null; }
       }
       mean = exact.map((c) => toLab(toHex(c)));
     }

@@ -15,6 +15,8 @@ export interface Stroke {
   /** 両側の色の代表。長くつながった線では、ほかの線のすぐわきの画素だけを見ると取りちがえる */
   bg: RGB;
   width: number;
+  /** 同じ色の線を全部合わせた芯の数 */
+  size: number;
   /** 細くても、もっと太い濃い線と見くらべて、薄い色の線だと言いきれるか */
   sure: boolean;
 }
@@ -86,7 +88,7 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
     seen.push({ hex, width, bg });
     if (width < SLIM || force[at(byForce, 0.25)] < force[at(byForce, 0.8)] * EVEN) continue;
     out.push({
-      hex, width, bg, sure: width > 2.2, core: list.map((i) => ({ i, bg: [side[3 * i], side[3 * i + 1], side[3 * i + 2]] as RGB, way: WAYS[turn[i]] })),
+      hex, width, bg, size: list.length, sure: width > 2.2, core: list.map((i) => ({ i, bg: [side[3 * i], side[3 * i + 1], side[3 * i + 2]] as RGB, way: WAYS[turn[i]] })),
     });
   }
   // 濃い線が画素のすき間にまたがると、薄くて太い線に写る。色と幅の積が、もっと濃いほかの線と同じなら、それと同じ線とみる
@@ -109,12 +111,14 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
     s.size += q.core.length;
     s.of.push(q);
   }
-  const fine = sets.filter((s) => s.size >= ENOUGH).flatMap((s) => s.of.map((q) => ({ ...q, hex: s.hex })));
+  const fine = sets.filter((s) => s.size >= ENOUGH).flatMap((s) => s.of.map((q) => ({ ...q, hex: s.hex, size: s.size })));
   return { fine, hair: (hair * 150) / Math.max(w, h) };
 };
 
 /** 線の芯から、ちらばった点の残りを探す範囲（元の画素の数） */
 const HUB = 9;
+/** これより短い線は、色があてにならない（芯の数） */
+const SCRAP = 90;
 
 /** 線の色が同じとみなす差。暗い色どうしの差は目に見えにくい */
 const alike = (c: RGB) => (c[0] + c[1] + c[2] < 200 ? 42 : 22);
@@ -131,7 +135,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
   let changed = false;
   const sound = new Uint8Array(w * h);
   const spots: [number, number, number, number][] = [];
-  const mark = new Map<number, RGB>();
+  const mark = new Map<number, RGB>(), tint = new Map<number, number[][]>();
   const used = colors.map(() => 0);
   for (const l of label) if (l >= 0) used[l]++;
   const near = (c: RGB, limit: number) => {
@@ -152,7 +156,11 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
       colors.forEach((c, j) => { const d = apart(c, q.hex); if (used[j] && d < best && washed(q.hex, c)) { best = d; mine = j; } });
       if (mine >= 0) { q.hex = colors[mine]; bad = q.core.filter(({ i }) => at(i) !== mine); }
     }
-    if (mine >= 0) mark.set(mine, q.hex);
+    // JPEGの短い切れはしは、となりの色がにじんで色みがずれる。明るさが同じで近い色があれば、それとみる
+    if (mine < 0 && jpeg && q.size < SCRAP) {
+      const to = near(q.hex, 42);
+      if (to >= 0 && Math.abs(light(colors[to]) - light(q.hex)) < 14) { mine = to; bad = q.core.filter(({ i }) => at(i) !== mine); }
+    } else if (mine >= 0 && !(jpeg && mark.has(mine))) mark.set(mine, jpeg ? colors[mine] : q.hex);
     const r = (q.width / 2 + 1.2) * k;
     // 無事な線でも、わきに別の色がほんの細く残っていることがある
     if (mine >= 0) for (const { i, bg } of q.core) {
@@ -172,6 +180,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
       todo = q.core.filter(({ i }) => around(i, runs, 2));
     }
     changed = true;
+    if (mine < 0 && jpeg) tint.set(colors.length, [[], [], []]);
     if (mine < 0) { mine = colors.length; colors.push(q.hex); used.push(1); mark.set(mine, q.hex); }
     const toward = (bg: RGB): [RGB, number] => { const v = q.hex.map((c, j) => c - bg[j]) as RGB; return [v, v[0] ** 2 + v[1] ** 2 + v[2] ** 2]; };
     const plan: { at: [number, number]; i: number; bg: RGB; back: number; edge: number }[] = [], edges = new Map<number, number>();
@@ -187,6 +196,20 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
         if (x < 0 || y < 0 || x >= w || y >= h) continue;
         const j = 4 * (y * w + x);
         across.push(Math.min(1, Math.max(0, ((rgb[j] - bg[0]) * v[0] + (rgb[j + 1] - bg[1]) * v[1] + (rgb[j + 2] - bg[2]) * v[2]) / l)));
+      }
+      const was = tint.get(mine), full = light(q.hex) - light(bg);
+      if (was && Math.abs(full) > 30) {
+        // JPEGは色みを粗くしか記録しないので、細い線の色みは両わきへ広がって薄まる。明るさは確かなので、線を横切った色みの合計を、明るさで測った太さで割って戻す
+        const c = [0, 0, 0], wide = Math.round((r + 4 * k) / Math.hypot(...way));
+        let ink = 0;
+        for (let s = -wide; s <= wide; s++) {
+          const x = Math.round(cx) + s * way[0], y = Math.round(cy) + s * way[1];
+          if (x < 0 || y < 0 || x >= w || y >= h) continue;
+          const j = 4 * (y * w + x), e = [rgb[j] - bg[0], rgb[j + 1] - bg[1], rgb[j + 2] - bg[2]] as RGB, l = light(e);
+          ink += l / full;
+          for (let m = 0; m < 3; m++) c[m] += e[m] - l;
+        }
+        if (ink > 1) for (let m = 0; m < 3; m++) was[m].push(Math.max(0, Math.min(255, bg[m] + full + c[m] / ink)));
       }
       const size = Math.round(across.reduce((a, b) => a + b, 0));
       across.sort((a, b) => b - a);
@@ -261,12 +284,22 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
     if (l < 0 || [-2 * w - 2, -2 * w, -2 * w + 2, -2, 2, 2 * w - 2, 2 * w, 2 * w + 2, -1, 1, -w, w].some((d) => label[i + d] !== l)) continue;
     for (let c = 0; c < 3; c++) if (thick[l][c].length < 4000) thick[l][c].push(rgb[4 * i + c]);
   }
+  // 太い所のない細い線は、まん中の画素で決める。JPEGの色のにじみは、元の画素の1列だけを見るより、広げた画像のまん中のほうが受けにくい
+  const slim = colors.map(() => [[], [], []] as number[][]);
+  if (jpeg) for (let i = w; i < w * (h - 1); i++) {
+    const l = label[i];
+    if (l < 0 || !mark.has(l) || thick[l][0].length > 40 || label[i - 1] !== l || label[i + 1] !== l || label[i - w] !== l || label[i + w] !== l) continue;
+    for (let c = 0; c < 3; c++) if (slim[l][c].length < 4000) slim[l][c].push(rgb[4 * i + c]);
+  }
+  const middle = (t: number[][]) => t.map((v) => v.sort((a, b) => a - b)[v.length >> 1]) as RGB;
   const into = colors.map((_, j) => j);
   colors.forEach((c, j) => {
+    const own = tint.get(j);
+    if (own && own[0].length >= ENOUGH) { colors[j] = middle(own); return; }
     const t = thick[j], line = mark.get(j);
-    let m = t[0].length > 40 ? t.map((v) => v.sort((a, b) => a - b)[v.length >> 1]) as RGB : line;
+    let m = t[0].length > 40 ? middle(t) : slim[j][0].length > 40 ? middle(slim[j]) : line;
     // 広げた画像では、細い線のまん中が本来より少し濃く写る。元の画素から読んだ色があれば、そちらを使う
-    if (m && line && apart(m, line) < 14) m = line;
+    if (!jpeg && m && line && apart(m, line) < 14) m = line;
     if (m && apart(m, c) < 90) { colors[j] = m; return; }
     // 線の色とほぼ同じで、細い所しか残っていない色は、引き直した線の残り
     if (t[0].length > 40) return;
