@@ -323,7 +323,11 @@ const unzipRaw = (d: Uint8Array) => {
 
 test('パスの読み取り', () => {
   const [p] = flattenPath('M10-5h10v10H10z', 0.1);
-  assert.deepEqual(p, { pts: [10, -5, 20, -5, 20, 5, 10, 5], closed: true });
+  assert.deepEqual(p, { pts: [10, -5, 20, -5, 20, 5, 10, 5], closed: true, at: [0, 1, 2, 3] });
+  // 曲線は折れ線に分かれるが、もとの頂点の番号は残る（矢印を付ける所を探すのに使う）
+  const [c] = flattenPath('M0 0C0 10 10 10 10 0L20 0', 0.01);
+  assert.equal(c.at!.length, 3);
+  assert.deepEqual(c.at!.map((i) => c.pts[2 * i]), [0, 10, 20]);
   const arc = flattenPath('M0 0a5 5 0 1110 0 5 5 0 01-10 0', 0.001)[0].pts;
   assert.ok(Math.abs(Math.abs(area(arc)) - Math.PI * 25) < 0.1);
   assert.equal(flattenPath('M0 0L10 10 20 20 oops', 0.1)[0].pts.length, 6);

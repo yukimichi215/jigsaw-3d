@@ -77,7 +77,6 @@ export const compareArt = async (svg: SVGSVGElement, shapes: RawShape[], frame: 
   const out = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(cw * z)), height: Math.max(1, Math.round(ch * stretch * z)) }), g = out.getContext('2d')!;
   g.imageSmoothingQuality = 'high';
   g.drawImage(src.canvas, (crop[0] - frame[0]) * k, (crop[1] - frame[1]) * k, cw, ch, 0, 0, out.width, out.height);
-  (globalThis as { ODD?: number }).ODD = odd;
   return { odd, picture: out.toDataURL('image/jpeg', 0.88) };
 };
 
