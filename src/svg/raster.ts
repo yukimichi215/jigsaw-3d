@@ -54,21 +54,25 @@ const drawShapes = (shapes: RawShape[], frame: Box, W: number, H: number, ink = 
 };
 
 /** 元のSVGを描いた画像と、取り込んだ図形を描いた画像を比べる。odd は、色のはっきり違う画素の数。picture は crop の範囲の絵で、縦を stretch 倍にしたもの */
-export const compareArt = async (svg: SVGSVGElement, shapes: RawShape[], frame: Box, crop: Box, stretch: number, paper: string): Promise<{ odd: number; picture: string }> => {
+export const compareArt = async (svg: SVGSVGElement, shapes: RawShape[], frame: Box, crop: Box, stretch: number, paper: string, slack = 1): Promise<{ odd: number; picture: string }> => {
   const w = frame[2] - frame[0], h = frame[3] - frame[1], k = Math.min(2400 / Math.max(w, h), 1000 / Math.max(crop[2] - crop[0], crop[3] - crop[1])), W = Math.max(8, Math.round(w * k)), H = Math.max(8, Math.round(h * k));
   const src = await drawSvg(svg, frame, [frame[0], frame[1], w, h], W, H, `#fff|${paper}`);
   const a = src.getImageData(0, 0, W, H).data, b = drawShapes(shapes, frame, W, H).getImageData(0, 0, W, H).data;
-  // ふちのにじみや1画素のずれは数えない。となりの画素までの色の幅から、はっきり外れた画素が、縦にも横にも続くところだけを数える
+  // ふちのにじみや slack 画素までのずれは数えない。まわりの画素の色の幅から、はっきり外れた画素が、縦にも横にも続くところだけを数える
   const bad = new Uint8Array(W * H);
   for (const [p, q] of [[a, b], [b, a]]) for (let j = 0; j < 3; j++) {
     const lo = new Uint8Array(W * H), hi = new Uint8Array(W * H);
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const i = y * W + x, u = q[4 * (x ? i - 1 : i) + j], v = q[4 * i + j], w = q[4 * (x < W - 1 ? i + 1 : i) + j];
-      lo[i] = Math.min(u, v, w); hi[i] = Math.max(u, v, w);
+      const i = y * W + x, x0 = Math.max(0, x - slack), x1 = Math.min(W - 1, x + slack);
+      let u = 255, v = 0;
+      for (let k = y * W + x0; k <= y * W + x1; k++) { const c = q[4 * k + j]; if (c < u) u = c; if (c > v) v = c; }
+      lo[i] = u; hi[i] = v;
     }
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const i = y * W + x, u = y ? i - W : i, d = y < H - 1 ? i + W : i, c = p[4 * i + j];
-      if (c < Math.min(lo[u], lo[i], lo[d]) - 24 || c > Math.max(hi[u], hi[i], hi[d]) + 24) bad[i] = 1;
+      const i = y * W + x, c = p[4 * i + j], y1 = Math.min(H - 1, y + slack);
+      let u = 255, v = 0;
+      for (let k = Math.max(0, y - slack) * W + x; k <= y1 * W + x; k += W) { if (lo[k] < u) u = lo[k]; if (hi[k] > v) v = hi[k]; }
+      if (c < u - 24 || c > v + 24) bad[i] = 1;
     }
   }
   let odd = 0;

@@ -189,7 +189,8 @@ export const importSvg = async (text: string): Promise<Imported> => {
             // 角の丸みが縦横でちがう場合は、縦を伸び縮みさせて合わせる
             const k = Math.min(ry, h / 2) / Math.min(rx, w / 2);
             const r = roundRect(0, 0, w / t * 0.05, (h / k) / t * 0.05, Math.min(rx, w / 2) / t * 0.05);
-            return [{ pts: r.map((v, i) => (i % 2 ? n('y') + v * k * t * 20 : n('x') + v * t * 20)), closed: true }];
+            // 点線の始まりがそろうよう、上の辺の左端から始める
+            return [{ pts: [...r.slice(-2), ...r.slice(0, -2)].map((v, i) => (i % 2 ? n('y') + v * k * t * 20 : n('x') + v * t * 20)), closed: true }];
           }
           return [{ pts: roundRect(n('x'), n('y'), w, h, 0), closed: true }];
         }
@@ -257,8 +258,20 @@ export const importSvg = async (text: string): Promise<Imported> => {
       m.remove();
       copy.append(r);
       const cut = await trace(copy, frame!, [Math.max(q[0], frame![0]), Math.max(q[1], frame![1]), Math.min(q[2], frame![2]), Math.min(q[3], frame![3])], '');
-      if (cut.soft) lose('ぼかしながらの切り抜き（マスク）は再現できないため、はっきりした境目に置き換えました。');
+      if (cut.soft) lose('ぼかしながらの切り抜き（マスク）は再現できないため、はっきりした境目に置き換えました。薄い部分は、消えることがあります。');
       return { rings: cut.rings, rule: 'evenodd' };
+    };
+    /** スタイルに circle(…) のように書かれた切り抜き。同じ大きさの四角形に同じ切り抜きをかけて描き、輪郭をなぞる */
+    const outline = async (cs: CSSStyleDeclaration, user: Mat, target: Element): Promise<Clip> => {
+      const b = bbox(target), r = document.createElementNS(NS, 'rect'), line = cs.stroke === 'none' ? 0 : width(cs);
+      for (const [k, v] of [['x', b[0]], ['y', b[1]], ['width', b[2]], ['height', b[3]], ['stroke-width', line]] as const) r.setAttribute(k, String(v));
+      r.setAttribute('stroke', line ? '#000' : 'none');
+      r.setAttribute('transform', say(user));
+      r.setAttribute('data-trace', '');
+      r.style.clipPath = cs.clipPath;
+      const copy = root.cloneNode(true) as SVGSVGElement;
+      copy.append(r);
+      return { rings: (await trace(copy, frame!, frame!, '')).rings, rule: 'evenodd' };
     };
     const clipOf = async (c: Element, user: Mat, target: Element): Promise<Clip[]> => {
       const kids = [...c.querySelectorAll('*')];
@@ -281,25 +294,84 @@ export const importSvg = async (text: string): Promise<Imported> => {
       return [{ rings, rule }, ...(outer?.localName === 'clipPath' && outer !== c ? await clipOf(outer, user, target) : [])];
     };
 
+    type Stop = { c: number[]; a: number; at: number };
+    const alike = (p: Stop, q: Stop) => p.a === q.a && p.c.every((v, i) => Math.abs(v - q.c[i]) <= 6);
+    const stopsOf = (p: Element): Stop[] => {
+      let s: Element | null = p;
+      for (let i = 0; s && i < 6 && !s.querySelector('stop'); i++) s = ref(root, hrefOf(s));
+      let last = 0;
+      return [...(s?.querySelectorAll('stop') ?? [])].map((q) => {
+        const cs = getComputedStyle(q), k = rgba(cs.stopColor);
+        last = Math.max(last, Math.min(1, (q as SVGStopElement).offset.baseVal));
+        return { c: [k[0], k[1], k[2]], a: k[3] * parseFloat(cs.stopOpacity || '1'), at: last };
+      });
+    };
+    /** 色がくっきり切り替わるだけのグラデーションを、色ごとの範囲に分ける。先に塗る順に返す。なめらかに変わるところがあれば null */
+    const bands = (v: string, target: Element, m: Mat, rings: Ring[]): { hex: string; on: Clip }[] | null => {
+      const chain: Element[] = [];
+      for (let e = v.startsWith('url(') ? ref(root, v) : null; e?.localName.endsWith('Gradient') && chain.length < 6 && !chain.includes(e); e = ref(root, hrefOf(e))) chain.push(e);
+      if (!chain.length || !rings.length) return null;
+      const stops = stopsOf(chain[0]), cuts: { at: number; c: number[] }[] = [];
+      if (stops.some((q) => q.a < 0.98)) return null;
+      for (const [i, q] of stops.entries()) {
+        const next = stops[i + 1];
+        if (!next || alike(q, next)) continue;
+        if (next.at - q.at > 0.002) return null;
+        cuts.push({ at: q.at, c: q.c });
+      }
+      const own = (k: string) => chain.find((e) => e.hasAttribute(k)), linear = chain[0].localName === 'linearGradient';
+      if (!cuts.length || (own('spreadMethod')?.getAttribute('spreadMethod') ?? 'pad') !== 'pad' || chain.some((e) => e.localName !== chain[0].localName)) return null;
+      const rel = own('gradientUnits')?.getAttribute('gradientUnits') !== 'userSpaceOnUse', b = bbox(target);
+      const len = (k: string, none: number) => {
+        const e = own(k) as unknown as Record<string, SVGAnimatedLength> | undefined, q = e?.[k].baseVal;
+        const [n, pct] = q ? (q.unitType === 2 ? [q.valueInSpecifiedUnits / 100, true] : [q.value, false]) : [none, true];
+        return rel || !pct ? n : n * (k === 'r' ? Math.hypot(fw, fh) / Math.SQRT2 : k.includes('x') ? fw : fh);
+      };
+      const turn = toMat((own('gradientTransform') as SVGGradientElement | undefined)?.gradientTransform.baseVal.consolidate()?.matrix ?? null);
+      const g = mul(rel ? mul(m, [b[2], 0, 0, b[3], b[0], b[1]]) : m, turn), back = invert(g);
+      if (!back) return null;
+      const f = bounds(rings), far = applyMat(back, box(f[0] - 1, f[1] - 1, f[2] - f[0] + 2, f[3] - f[1] + 2));
+      // 位置 from から at までの範囲
+      let area: (from: number, at: number) => Ring[];
+      if (linear) {
+        const x = len('x1', 0), y = len('y1', 0), dx = len('x2', 1) - x, dy = len('y2', 0) - y, d = dx * dx + dy * dy;
+        if (!(d > 1e-12)) return null;
+        // 向きに沿った位置 t と、それに直角な位置 u で考える
+        const t: number[] = [], u: number[] = [];
+        for (let i = 0; i < far.length; i += 2) { const p = far[i] - x, q = far[i + 1] - y; t.push((p * dx + q * dy) / d); u.push((q * dx - p * dy) / d); }
+        const t0 = Math.min(...t), t1 = Math.max(...t), u0 = Math.min(...u), u1 = Math.max(...u), spot = (p: number, q: number) => [x + p * dx - q * dy, y + p * dy + q * dx];
+        area = (from, at) => { const p = Math.max(from, t0), q = Math.min(at, t1); return q > p ? [[...spot(p, u0), ...spot(q, u0), ...spot(q, u1), ...spot(p, u1)]] : []; };
+      } else {
+        const x = len('cx', 0.5), y = len('cy', 0.5), rad = len('r', 0.5);
+        if (!(rad > 0) || own('fr') || (own('fx') && Math.abs(len('fx', 0.5) - x) > rad * 0.002) || (own('fy') && Math.abs(len('fy', 0.5) - y) > rad * 0.002)) return null;
+        let edge = 0;
+        for (let i = 0; i < far.length; i += 2) edge = Math.max(edge, Math.hypot(far[i] - x, far[i + 1] - y) / rad);
+        area = (from, at) => { const q = Math.min(at, edge * 1.01); return q > Math.max(from, 0) ? [q, from].filter((v) => v > 0).map((v) => ellipseRing(x, y, rad * v, rad * v, 240)) : []; };
+      }
+      const hex = (c: number[]) => toHex(c.map(Math.round) as RGB);
+      // すき間ができないよう、少しだけ重ねて、手前の色を上に塗る
+      return [...cuts, { at: Infinity, c: stops.at(-1)!.c }].map((q, i) => ({ hex: hex(q.c), on: { rings: area(i ? cuts[i - 1].at - 0.01 : -Infinity, q.at).map((r) => applyMat(g, r)), rule: 'evenodd' as FillRule } }))
+        .filter((q) => q.on.rings.length).reverse();
+    };
+    /** 色かグラデーションで塗る */
+    const cover = (rings: Ring[], rule: FillRule, v: string, a: number, target: Element, m: Mat, clips: Clip[], crops: Ring[]) => {
+      const parts = a > 0.98 ? bands(v, target, m, rings) : null;
+      if (parts) for (const q of parts) emit(rings, rule, { hex: q.hex, a: 1 }, [...clips, q.on], crops);
+      else emit(rings, rule, paint(v, a), clips, crops);
+    };
+
     const paint = (v: string, opacity: number): { hex: string; a: number } | null => {
       if (v === 'none' || opacity < 0.04) return null;
       let c: [number, number, number, number];
       if (v.startsWith('url(')) {
         const p = ref(root, v);
         if (p?.localName.endsWith('Gradient')) {
-          let s: Element | null = p;
-          for (let i = 0; s && i < 6 && !s.querySelector('stop'); i++) s = ref(root, hrefOf(s));
-          let last = 0;
-          const stops = [...(s?.querySelectorAll('stop') ?? [])].map((q) => {
-            const cs = getComputedStyle(q), k = rgba(cs.stopColor);
-            last = Math.max(last, Math.min(1, (q as SVGStopElement).offset.baseVal));
-            return { c: [k[0], k[1], k[2]], a: k[3] * parseFloat(cs.stopOpacity || '1'), at: last };
-          });
+          const stops = stopsOf(p);
           if (!stops.length) return null;
           // となりの色との間隔が広い色ほど、多く混ぜる
           const share = stops.map((q, i) => ((stops[i + 1]?.at ?? 1) - q.at) * (stops[i + 1] ? 0.5 : 1) + (q.at - (stops[i - 1]?.at ?? 0)) * (i ? 0.5 : 1));
           const w = stops.reduce((q, k, i) => q + k.a * share[i], 0);
-          if (stops.some((q) => q.a !== stops[0].a || q.c.some((v, i) => Math.abs(v - stops[0].c[i]) > 6))) lose('グラデーションは、平均した1色に置き換えました。');
+          if (stops.some((q) => !alike(q, stops[0]))) lose('グラデーションは、平均した1色に置き換えました。');
           if (!(w > 0)) return null;
           c = [0, 1, 2].map((i) => stops.reduce((q, k, j) => q + k.c[i] * k.a * share[j], 0) / w).concat(w) as typeof c;
         } else {
@@ -316,7 +388,7 @@ export const importSvg = async (text: string): Promise<Imported> => {
     /** 線の太さ。％は、枠の対角線をもとにした大きさ */
     const width = (cs: CSSStyleDeclaration) => parseFloat(cs.strokeWidth) * (cs.strokeWidth.endsWith('%') ? Math.hypot(fw, fh) / Math.SQRT2 / 100 : 1);
     // 違いがこの数の画素を超えたら知らせる
-    let mixed = false, steady = false, bar = 12;
+    let mixed = false, steady = false, bar = 12, slack = 1;
     // 拡大しても太さの変わらない線は、書かれた大きさで表示したときの太さにする
     const [nw, nh] = ['width', 'height'].map((k) => { const v = /^\s*([\d.]+)(px)?\s*$/.exec(original.getAttribute(k) ?? ''); return v ? +v[1] : 0; });
     const unit = nw > 0 ? fw / nw : 1, stretch = nw > 0 && nh > 0 && /none/.test(original.getAttribute('preserveAspectRatio') ?? '') ? (nh / nw) / (fh / fw) : 1;
@@ -455,10 +527,10 @@ export const importSvg = async (text: string): Promise<Imported> => {
       const b = el.getBBox(), m = mul(toMat(base), toMat(el.getScreenCTM()));
       for (const { els, cs } of runs) {
         // 模様で塗った文字は、色のかわりに模様を持つ
-        const ink = (v: string, a: number) => { const p = v.startsWith('url(') ? ref(root, v) : null; return p?.localName === 'pattern' ? { pat: p, a } : paint(v, a); };
+        const ink = (v: string, a: number): { pat: Element; a: number } | { v: string; a: number } | null => { const p = v.startsWith('url(') ? ref(root, v) : null; return p?.localName === 'pattern' ? { pat: p, a } : v === 'none' || a < 0.04 ? null : { v, a }; };
         const sw = width(cs), line = sw > 0 ? ink(cs.stroke, parseFloat(cs.strokeOpacity || '1')) : null;
         const fill = ink(cs.fill, parseFloat(cs.fillOpacity || '1')), pad = b.height * 0.25 + (line ? sw * 2 : 0);
-        const put = async (rings: Ring[], rule: FillRule, p: ReturnType<typeof ink>) => { if (p && rings.length) await ('pat' in p ? tile(p.pat, el, m, { rings, rule }, p.a, clips, crops) : emit(rings, rule, p, clips, crops)); };
+        const put = async (rings: Ring[], rule: FillRule, p: ReturnType<typeof ink>) => { if (p && rings.length) await ('pat' in p ? tile(p.pat, el, m, { rings, rule }, p.a, clips, crops) : cover(rings, rule, p.v, p.a, el, m, clips, crops)); };
         const q = bounds([applyMat(m, box(b.x - pad, b.y - pad, b.width + 2 * pad, b.height + 2 * pad))]);
         let range: Box = [Math.max(q[0], frame![0]), Math.max(q[1], frame![1]), Math.min(q[2], frame![2]), Math.min(q[3], frame![3])];
         if (!(range[2] > range[0] && range[3] > range[1])) continue;
@@ -482,6 +554,8 @@ export const importSvg = async (text: string): Promise<Imported> => {
         const back = invert(m), tips = back && rim && body && cs.strokeLinejoin !== 'round' && cs.strokeDasharray === 'none'
           ? body.flatMap((r) => strokeRings(applyMat(back, r), true, sw + Math.max(range[2] - range[0], range[3] - range[1]) / 2400 / matScale(m), 'butt', cs.strokeLinejoin as Join, parseFloat(cs.strokeMiterlimit) || 4, tol / matScale(m)).map((q) => applyMat(m, q))) : [];
         if (!body || (line && !rim)) lose('一部の文字を取り込めませんでした。描画ソフトで「アウトライン化」してから書き出すと確実です。');
+        // 文字の輪郭は、描く大きさによって1画素ほど動く。ふちを付けると目立つので、比べるときの幅を広げる
+        if (rim) { slack = 2; bar = Math.max(bar, 100); }
         // とがった角のふちは、角の先の形がわずかに変わることがある
         if (tips.length) bar = 250;
         const passes = [async () => { if (body) await put(body, 'evenodd', fill); }, async () => { if (rim) await put(rim, 'evenodd', line); await put(tips, 'nonzero', line); }];
@@ -499,6 +573,7 @@ export const importSvg = async (text: string): Promise<Imported> => {
       if (cs.clipPath && cs.clipPath !== 'none') {
         const c = ref(root, cs.clipPath);
         if (c?.localName === 'clipPath') clips = [...clips, ...await clipOf(c, m, e)];
+        else if (/^(circle|ellipse|inset|polygon|path|rect|xywh)\(/.test(cs.clipPath)) clips = [...clips, await outline(cs, m, e)];
         else if (!cs.clipPath.startsWith('url(')) lose('スタイルで書かれた切り抜きは再現できないため、切り抜かずに取り込みました。');
       }
       const veil = cs.getPropertyValue('mask-image') || cs.mask, k0 = veil && veil !== 'none' ? ref(root, veil) : null;
@@ -532,7 +607,7 @@ export const importSvg = async (text: string): Promise<Imported> => {
         if (!rings.length || v === 'none' || a < 0.04) return;
         const p = v.startsWith('url(') ? ref(root, v) : null;
         if (p?.localName === 'pattern') return tile(p, e, m, { rings, rule }, a, clips, crops);
-        emit(rings, rule, paint(v, a), clips, crops);
+        cover(rings, rule, v, a, e, m, clips, crops);
       };
       const fill = () => put(subs.filter((s) => s.pts.length >= 6).map((s) => applyMat(m, s.pts)), cs.fillRule === 'evenodd' ? 'evenodd' : 'nonzero', cs.fill, parseFloat(cs.fillOpacity || '1'));
       const stroke = async () => {
@@ -565,7 +640,7 @@ export const importSvg = async (text: string): Promise<Imported> => {
     const crop: Box = [Math.max(frame[0], b[0]), Math.max(frame[1], b[1]), Math.min(frame[2], b[2]), Math.min(frame[3], b[3])];
     if (crop[2] <= crop[0] || crop[3] <= crop[1]) throw new ImportError('絵が枠の外にあります。描画ソフトで絵を用紙の中に置いてから書き出してください。');
     // 読み取り方に見落としがあっても気づけるように、できあがりを元のSVGの表示と比べる
-    const seen = await compareArt(original, shapes, frame, crop, stretch, paper).catch(() => null);
+    const seen = await compareArt(original, shapes, frame, crop, stretch, paper, slack).catch(() => null);
     // 太さの変わらない線は、描く大きさで見た目が変わるので、比べる目安にならない
     if (!told.size && !steady && (seen?.odd ?? 0) >= bar) { lose('元の絵と違って見えるところがあります。描画ソフトで文字や線を「アウトライン化」してから書き出すと、直ることがあります。'); }
     if (Math.abs(stretch - 1) > 0.005) {

@@ -223,6 +223,10 @@ const jobs = {
     assert.deepEqual(await show('ふちだけ', `<text ${text} fill="none" stroke="#1d2f6f" stroke-width="16">ABC</text>`), ['#1d2f6f', '#ffffff']);
     assert.deepEqual(await show('文字ごとの色', `<text ${text}><tspan fill="#e03a3a">A</tspan><tspan fill="#2f8f63">B</tspan>C</text>`), ['#000000', '#2f8f63', '#e03a3a', '#ffffff']);
     assert.deepEqual(await show('矢印', '<defs><marker id="m" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#e6352b"/></marker></defs><path d="M150 500H800" stroke="#222222" stroke-width="20" marker-end="url(#m)"/>'), ['#222222', '#e6352b', '#ffffff']);
+    // 色がくっきり切り替わるグラデーション、スタイルで書かれた切り抜き、角の丸い点線は、そのまま再現する
+    await show('くっきり', '<linearGradient id="g"><stop offset=".5" stop-color="#e6352b"/><stop offset=".5" stop-color="#1f7fd1"/></linearGradient><circle cx="300" cy="300" r="200" fill="url(#g)"/><rect x="500" y="500" width="400" height="400" fill="#8e44ad" style="clip-path:circle(150px at 200px 200px)"/><rect x="560" y="80" width="360" height="300" rx="60" fill="none" stroke="#222" stroke-width="14" stroke-dasharray="50 30"/>');
+    assert.doesNotMatch(await p.locator('.notes').count() ? await p.textContent('.notes') : '', /違って|再現|置き換え/);
+    assert.equal((await p.locator('.canvas2d [data-id]').evaluateAll((l) => [...new Set(l.map((e) => e.getAttribute('fill')))])).length, 5);
     // 再現できない物は、開いたときと「確認と保存」の両方で知らせる
     await show('影', '<filter id="f"><feDropShadow dx="20" dy="20" stdDeviation="8"/></filter><rect x="200" y="200" width="500" height="500" fill="#e03a3a" filter="url(#f)"/>');
     assert.match(await p.textContent('.notes'), /影/);
@@ -416,6 +420,15 @@ const jobs = {
         await p.setInputFiles('#file', { name: 'x.json', mimeType: 'application/json', buffer: f.data });
         await p.waitForTimeout(500);
         assert.equal(await p.locator('#steps [aria-current]').textContent(), '色と高さ');
+        // 前の版で保存したファイルは、前と同じ分け方のまま開く
+        const old = JSON.parse(f.data);
+        assert.equal(old.doc.settings.dodge, true);
+        delete old.doc.settings.dodge;
+        await p.setInputFiles('#file', { name: 'old.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(old)) });
+        await p.waitForTimeout(500);
+        await step(p, 4);
+        for (const d of await p.locator('#panel details:not([open]):visible').all()) await d.locator('> summary').click();
+        assert.equal(JSON.parse((await save(p, l)).data).doc.settings.dodge, false);
       }
     }
     await p.locator('#panel').evaluate((e) => { e.scrollTop = 0; });

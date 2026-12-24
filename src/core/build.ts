@@ -535,6 +535,8 @@ export class Engine {
     let shrunk: CS[] = [], cutArea = 0, split = 1, overlap = 0;
     let best: { weak: number; shrunk: CS[]; cutArea: number; overlap: number } | null = null, sound = 0;
     const outers = (f: CS) => this.rings(f).filter((r) => area(r) > 0);
+    // 折れやすいピースを減らすための、やり直しの回数。ピースがとても多いときは、時間がかかるわりに減らないので、やり直さない
+    const tries = s.count > 150 ? 0 : 3;
     // 分割線が重なってピースどうしが重なる場合や、くびれてちぎれたピースがある場合は、利用者に頼まず自動でやり直す
     for (let k = 0; k < 8 && (Math.abs(cutArea - 1) > 0.002 || split || overlap > 0.05); k++) {
       const cells = makeCells(W, H, edge, {
@@ -550,7 +552,7 @@ export class Engine {
       // できたピースを、書き出し前の検査と同じ方法で調べ、折れやすいものがあれば、別の分け方も試して少ないほうを使う
       const weak = this.weakPieces(shrunk).length;
       if (!best || weak < best.weak) best = { weak, shrunk, cutArea, overlap };
-      if (!weak || ++sound > 3) break;
+      if (!weak || ++sound > tries) break;
       split = 1;
     }
     if (best) { ({ shrunk, cutArea, overlap } = best); }

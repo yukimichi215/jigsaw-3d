@@ -263,7 +263,7 @@ test('0.1mmほどの細いすき間が、となりの色で埋まらない', () 
 test('分割線がまっすぐな線のそばを通っても、線のふちに段ができない', () => {
   // マス目の線。描いた線から、できあがりの線がどれだけはみ出すかを調べる
   const e = engine as unknown as { getPlan(d: Doc): { layout: { scale: number; ox: number; oy: number; height: number } }; getCuts(d: Doc, plan: unknown): { parts: { color: number; slabs: { loops: Ring[] }[] }[] }[] };
-  for (const [mm, limit] of [[0.7, 0.13], [0.45, 0.2]]) for (const seed of [1, 2, 3]) {
+  for (const [mm, limit] of [[0.7, 0.1], [0.45, 0.17]]) for (const seed of [1, 2, 3]) {
     const g = (mm * 1000) / 140, shapes: Shape[] = [{ id: 1, color: 1, rule: 'nonzero', rings: [[0, 0, 1000, 0, 1000, 750, 0, 750]] }];
     const at = [...Array(9).keys()].map((i) => 100 * (i + 1)), rows = [...Array(6).keys()].map((i) => 107 * (i + 1));
     for (const x of at) shapes.push({ id: shapes.length + 1, color: 3, rule: 'nonzero', rings: [[x - g / 2, 0, x + g / 2, 0, x + g / 2, 750, x - g / 2, 750]] });
@@ -279,6 +279,20 @@ test('分割線がまっすぐな線のそばを通っても、線のふちに�
     }
     assert.ok(most < limit, `${mm}mmの線（分け方${seed}）が${most.toFixed(2)}mmはみ出す`);
   }
+});
+
+test('分け方は、絵の線に沿わない。前に保存した作業ファイルの分け方は変わらない', () => {
+  // 分割線がちょうど重なりやすい、マス目の線
+  const shapes: Shape[] = [{ id: 1, color: 1, rule: 'nonzero', rings: [[0, 0, 1000, 0, 1000, 750, 0, 750]] }];
+  for (let i = 1; i < 6; i++) shapes.push({ id: shapes.length + 1, color: 3, rule: 'nonzero', rings: [[(i * 1000) / 6 - 1.7, 0, (i * 1000) / 6 + 1.7, 0, (i * 1000) / 6 + 1.7, 750, (i * 1000) / 6 - 1.7, 750]] });
+  for (let i = 1; i < 4; i++) shapes.push({ id: shapes.length + 1, color: 3, rule: 'nonzero', rings: [[0, (i * 750) / 4 - 1.7, 1000, (i * 750) / 4 - 1.7, 1000, (i * 750) / 4 + 1.7, 0, (i * 750) / 4 + 1.7]] });
+  const base = { ...doc(), artW: 1000, artH: 750, shapes: engine.normalize(shapes, [0, 0, 1000, 750]) };
+  const lost = (dodge: boolean) => [1, 2, 3, 4].reduce((n, seed) => n + (engine.inspect({ ...base, settings: { ...base.settings, width: 150, height: 115, seed, dodge } }).checks.find((c) => c.title.includes('途切れる'))?.pieces?.length ?? 0), 0);
+  const now = lost(true), before = lost(false);
+  assert.ok(now <= before && now <= 2, `途切れるピース ${before} → ${now}`);
+  const e = engine as unknown as { getPlan(d: Doc): { pieces: { area(): number }[] } };
+  const areas = e.getPlan(doc({ dodge: false })).pieces.slice(0, 4).map((p) => Math.round(p.area()));
+  assert.deepEqual(areas, [775, 810, 654, 633]);
 });
 
 test('自動の高さは、どの色も2層以上の差がつく', () => {
