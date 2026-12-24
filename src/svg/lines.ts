@@ -35,7 +35,7 @@ export const gap = (a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: nu
 export const apart = (a: RGB, b: RGB) => gap(a, 0, b, 0);
 
 /** 色から明るさを除いた、色みだけの差 */
-const hue = (q: RGB) => q.map((v) => v - light(q)) as RGB;
+export const hue = (q: RGB) => q.map((v) => v - light(q)) as RGB;
 /** JPEGで、にじみではなく別の色とみなす、色みの差 */
 const HUE = 24;
 

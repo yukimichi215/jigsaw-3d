@@ -1,8 +1,8 @@
 import type { RGB } from '../core/color.ts';
 import { alike, apart, gap, Tally } from './lines.ts';
 
-/** 元の画像で、同じ色の画素がひとかたまりに続いている所。色を読みちがえることがない */
-export interface Solid { hex: RGB; at: number[] }
+/** 元の画像で、同じ色の画素がひとかたまりに続いている所。色を読みちがえることがない。flat は、まわりまで平らな画素の数 */
+export interface Solid { hex: RGB; at: number[]; flat: number }
 
 /** ひとかたまりとみなす広さ（元の画素の数） */
 const LEAST = 20;
@@ -42,7 +42,7 @@ export const solids = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: boole
     }
     // 細い線は、線として調べて引き直す（strokes）
     if (at.length < LEAST || (!jpeg && middle < at.length * 0.35)) continue;
-    out.push({ hex, at });
+    out.push({ hex, at, flat: middle });
   }
   return out;
 };

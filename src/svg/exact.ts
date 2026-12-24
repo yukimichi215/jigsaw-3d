@@ -1,5 +1,5 @@
 import type { RGB } from '../core/color.ts';
-import { Tally, apart, gap, type Stroke } from './lines.ts';
+import { Tally, apart, gap, hue, type Stroke } from './lines.ts';
 import type { Solid } from './solid.ts';
 
 /**
@@ -37,15 +37,17 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
     return to;
   };
   const known = new Int8Array(W * H).fill(-1);
-  // 塗りの色。広い所から決める
-  for (const s of [...solid].sort((a, b) => b.at.length - a.at.length)) {
+  // 塗りの色。平らな画素の多い所から決める。JPEGの細いかたまりは、色があてになりにくい
+  for (const s of [...solid].sort((a, b) => b.flat - a.flat)) {
     let l = find(s.hex, SAME * loose);
     if (l < 0) { l = colors.length; colors.push(s.hex); if (colors.length > limit) return null; }
-    for (const i of s.at) if (gap(raw, 4 * i, s.hex, 0) < PURE * loose) known[i] = l;
+    for (const i of s.at) if (known[i] < 0 && gap(raw, 4 * i, colors[l], 0) < PURE * loose) known[i] = l;
   }
   // 線の色
   for (const q of [...fine].sort((a, b) => b.size - a.size)) {
     let l = find(q.hex, SAME * loose * 1.4);
+    // こげ茶の線と濃い緑の塗りのように、明るさが近くても色みがちがい、混ざりでも説明できない色は、まとめない
+    if (l >= 0 && jpeg && q.width >= 3 && q.size >= 300 && apart(hue(q.hex), hue(colors[l])) >= 28 && mixed(q.hex, colors.map((_, j) => j), colors).off >= 20) l = -1;
     // 短い線の色が、ほかの2色を混ぜた色なら、線の交わる所や重なりのにじみ
     if (l < 0 && q.size < (jpeg ? 300 : 60) && mixed(q.hex, colors.map((_, j) => j), colors).off < (jpeg ? 28 : 10)) continue;
     if (l < 0) { l = colors.length; colors.push(q.hex); if (colors.length > limit) return null; }
