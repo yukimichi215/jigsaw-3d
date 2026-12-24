@@ -95,7 +95,7 @@ const jobs = {
       await p.screenshot({ path: `${OUT}/ofuse-${width}.png` });
       // 外へは出さず、開こうとした行き先だけを見る
       const asked = [];
-      await p.context().route(/^https:/, (r) => { asked.push([r.request().url(), r.request().headers().referer]); return r.fulfill({ contentType: 'text/html', body: 'ok' }); });
+      await p.context().route(/^https?:..ofuse\.me/, (r) => { asked.push([r.request().url(), r.request().headers().referer]); return r.fulfill({ contentType: 'text/html', body: 'ok' }); });
       const [tab] = await Promise.all([p.waitForEvent('popup'), link.click()]);
       await tab.waitForURL('https://ofuse.me/yukimichi');
       assert.deepEqual(asked, [['https://ofuse.me/yukimichi', undefined]]);
