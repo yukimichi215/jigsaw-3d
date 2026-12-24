@@ -606,7 +606,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     if (some < n * 0.002) throw new ImportError('絵が入っていない画像です。別の画像を選んでください。');
     const jpeg = /jpe?g/.test(file.type), flat = flatPixels(p), frame: Imported['frame'] = [0, 0, w, h];
     // 細い線の本当の色は、広げる前の画素で調べる
-    const q = Math.min(1, w / bmp.width), raw = q < 1 ? p : exactly(bmp), { fine, hair } = strokes(raw.rgb, raw.w, raw.h), back = w / raw.w;
+    const q = Math.min(1, w / bmp.width), raw = q < 1 ? p : exactly(bmp), { fine, hair } = strokes(raw.rgb, raw.w, raw.h, jpeg), back = w / raw.w;
     let line = lineArt(p, flat, w / bmp.width);
     // 紙とも線ともちがう色の線があれば、2色にはまとめられない
     if (line && line !== 'spots' && line.clean && fine.some((f) => f.sure && (line as { shapes: RawShape[] }).shapes.every((s) => apart(f.hex, toRgb(s.hex)) > 60))) line = 'spots';
