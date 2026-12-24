@@ -45,7 +45,7 @@ const keepsake = async (f: File): Promise<string | undefined> => {
 };
 const SOURCE = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/;
 
-export const openSvg = async (text: string, name: string) => openArt(await importSvg(text), name);
+export const openSvg = async (text: string, name: string) => { const r = await importSvg(text); await openArt(r, name, r.picture); };
 
 const openArt = async (r: Imported, name: string, source?: string) => {
   if (tooHeavy(r)) throw HEAVY();
@@ -76,7 +76,7 @@ const openArt = async (r: Imported, name: string, source?: string) => {
   colors = autoHeights({ shapes, colors }, 'front', base.layer);
   const prev = store.doc;
   hush();
-  store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) }, ...(r.doubt ? { doubt: r.doubt } : {}), ...(source ? { source } : {}) }));
+  store.open(sized({ name, artW: (x1 - x0) * k, artH: (y1 - y0) * k, shapes, colors, settings: { ...base, seed: 1 + Math.floor(Math.random() * 9999) }, ...(r.doubt ? { doubt: r.doubt } : {}), ...(r.told?.length ? { told: r.told } : {}), ...(source ? { source } : {}) }));
   store.setUi({ step: 2, view: wide() ? 'both' : '2d', tool: 'fill', notes, prev });
   if (!notes.length) announce(name, prev);
 };
@@ -164,8 +164,9 @@ export const parseProject = (text: string): Doc => {
     else st[k] = v;
   }
   if (!(d.settings as Partial<Settings> | undefined)?.ratio) st.ratio = (st.width as number) / (st.height as number);
-  const doubt = (['differs', 'thin', 'small', 'rough'] as const).find((q) => q === d.doubt), source = typeof d.source === 'string' && d.source.length < 3e6 && SOURCE.test(d.source) ? d.source : null;
-  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings, ...(doubt ? { doubt } : {}), ...(source ? { source } : {}) };
+  const doubt = (['differs', 'thin', 'small', 'rough', 'swap'] as const).find((q) => q === d.doubt), source = typeof d.source === 'string' && d.source.length < 3e6 && SOURCE.test(d.source) ? d.source : null;
+  const told = (Array.isArray(d.told) ? d.told : []).filter((t): t is string => typeof t === 'string').slice(0, 12).map((t) => t.slice(0, 200));
+  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings, ...(doubt ? { doubt } : {}), ...(told.length ? { told } : {}), ...(source ? { source } : {}) };
 };
 
 /** 設定できる範囲 */

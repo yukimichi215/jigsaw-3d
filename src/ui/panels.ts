@@ -95,36 +95,37 @@ const goto = (step: Step) => {
 export const go = goto;
 const next = (step: Step, label: string) => h('button', { type: 'button', class: 'primary next', onclick: () => goto(step) }, label);
 
-/** 画像から取り込んだ絵で、元の画像と見くらべてほしいこと */
+/** 画像から取り込んだ絵で、元の絵と見くらべてほしいこと */
 const DOUBTS: Record<Doubt, [string, string]> = {
-  differs: ['元の画像と違って見えるところがあります', '線の途切れ、色の変化、余計な色、消えた線がないか、元の画像と見くらべてください。もっと大きい画像かSVGを使うと、直ることがあります。'],
-  thin: ['とても細い線があります', '線の途切れや色の変化がないか、元の画像と見くらべてください。もっと大きい画像かSVGを使うと、直ることがあります。'],
-  small: ['小さめの画像から作った絵です', '細い線や文字が崩れていないか、元の画像と見くらべてください。1000ドット以上の画像かSVGを使うと、きれいになります。'],
-  rough: ['細かい部分を省いて置き換えた絵です', '消えて困る部分がないか、元の画像と見くらべてください。'],
+  differs: ['元の絵と違って見えるところがあります', '線の途切れ、色の変化、余計な色、消えた線がないか、元の絵と見くらべてください。もっと大きい画像かSVGを使うと、直ることがあります。'],
+  thin: ['とても細い線があります', '線の途切れや色の変化がないか、元の絵と見くらべてください。もっと大きい画像かSVGを使うと、直ることがあります。'],
+  small: ['小さめの画像から作った絵です', '細い線や文字が崩れていないか、元の絵と見くらべてください。1000ドット以上の画像かSVGを使うと、きれいになります。'],
+  rough: ['細かい部分を省いて置き換えた絵です', '消えて困る部分がないか、元の絵と見くらべてください。'],
+  swap: ['元の絵と違うところがあります', '描画ソフトで文字や線を「アウトライン化」してから書き出すと、直ることがあります。'],
 };
 
-/** 元の画像と、取り込んだ絵を並べる。絵の上を指すと、両方の同じ所を大きくする */
+/** 元の絵と、取り込んだ絵を並べる。絵の上を指すと、両方の同じ所を大きくする */
 export const compare = () => {
   const d = store.doc!;
   const art = s('svg', { viewBox: `0 0 ${d.artW} ${d.artH}`, role: 'img', 'aria-label': '取り込んだ絵' },
     ...d.shapes.map((q) => s('path', { d: pathOf(q.rings), 'fill-rule': q.rule, fill: d.colors.find((c) => c.id === q.color)?.hex ?? '#fff' })));
-  const pics = [h('img', { src: d.source, alt: '元の画像', draggable: 'false' }), art], frames = pics.map((p) => h('div', { class: 'pic', style: `aspect-ratio:${d.artW}/${d.artH}` }, p));
+  const pics = [h('img', { src: d.source, alt: '元の絵', draggable: 'false' }), art], frames = pics.map((p) => h('div', { class: 'pic', style: `aspect-ratio:${d.artW}/${d.artH}` }, p));
   const zoom = (e: PointerEvent) => {
     const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
     for (const p of pics) { p.style.transformOrigin = `${((e.clientX - b.left) / b.width) * 100}% ${((e.clientY - b.top) / b.height) * 100}%`; p.style.transform = 'scale(3)'; }
   };
   const back = () => { for (const p of pics) p.style.transform = ''; };
   for (const f of frames) { f.addEventListener('pointermove', zoom); f.addEventListener('pointerdown', zoom); f.addEventListener('pointerleave', back); }
-  const box = h('dialog', { class: 'compare', 'aria-label': '元の画像と見くらべる', onclose: () => box.remove() },
+  const box = h('dialog', { class: 'compare', 'aria-label': '元の絵と見くらべる', onclose: () => box.remove() },
     h('p', {}, matchMedia('(pointer: coarse)').matches ? '絵を押したまま動かすと、両方の同じ所が大きくなります。' : '絵の上を指すと、両方の同じ所が大きくなります。'),
-    h('div', { class: 'pair', style: `--r:${d.artW / d.artH}` }, h('figure', {}, h('figcaption', {}, '元の画像'), frames[0]), h('figure', {}, h('figcaption', {}, '取り込んだ絵'), frames[1])),
+    h('div', { class: 'pair', style: `--r:${d.artW / d.artH}` }, h('figure', {}, h('figcaption', {}, '元の絵'), frames[0]), h('figure', {}, h('figcaption', {}, '取り込んだ絵'), frames[1])),
     h('div', { class: 'btns' }, d.doubt ? h('button', { type: 'button', class: 'primary', onclick: () => { box.close(); settled(); } }, '見くらべて確かめた') : null,
       h('button', { type: 'button', onclick: () => box.close() }, '閉じる')));
   document.body.append(box);
   box.showModal();
 };
 /** 見くらべが済んだので、「確認と保存」の知らせを消す */
-const settled = () => { const { doubt: _, ...rest } = store.doc!; store.commit(rest); };
+const settled = () => { const { doubt: _, told: _t, ...rest } = store.doc!; store.commit(rest); };
 
 // ---------- 1. 絵を選ぶ ----------
 const SAMPLES = [['fuji', '富士山と桜'], ['cat', 'ねこ'], ['rocket', 'ロケット'], ['fish', 'さかな']];
@@ -163,7 +164,7 @@ const stepColor = (): Panel => {
     if (list === shownNotes) return;
     shownNotes = list;
     notes.replaceChildren(...list.map((n) => h('p', {}, n)), h('div', { class: 'btns' },
-      store.doc?.source ? h('button', { type: 'button', class: 'plain', onclick: compare }, '元の画像と見くらべる') : null,
+      store.doc?.source ? h('button', { type: 'button', class: 'plain', onclick: compare }, '元の絵と見くらべる') : null,
       prev ? h('button', { type: 'button', class: 'plain', onclick: () => goBack(prev) }, '前の作業に戻す') : null,
       h('button', { type: 'button', class: 'plain', onclick: () => store.setUi({ notes: [], prev: null }) }, '閉じる')));
   });
@@ -459,8 +460,8 @@ const stepSave = (v: SaveView): Panel => {
     result.replaceChildren(
       h('p', { class: `verdict ${worst}` }, { ok: 'このまま印刷できます', warn: '印刷できますが、気になる点があります', bad: '直したほうがよい点があります' }[worst]),
       ...bad.map(row),
-      ...(doubt ? [h('div', { class: 'check-row warn' }, icon('warn'), h('div', {}, h('strong', {}, doubt[0]), h('p', {}, doubt[1]),
-        h('div', { class: 'btns' }, d.source ? h('button', { type: 'button', onclick: compare }, '元の画像と見くらべる') : h('button', { type: 'button', onclick: settled }, '見くらべて確かめた'))))] : []));
+      ...(doubt ? [h('div', { class: 'check-row warn' }, icon('warn'), h('div', {}, h('strong', {}, doubt[0]), ...(d.doubt === 'swap' && d.told?.length ? d.told : [doubt[1]]).map((t) => h('p', {}, t)),
+        h('div', { class: 'btns' }, d.source ? h('button', { type: 'button', onclick: compare }, '元の絵と見くらべる') : h('button', { type: 'button', onclick: settled }, '見くらべて確かめた'))))] : []));
     // 調べた中身は、問題がないときだけ見られるようにする。直す点があるときは、そこに集中してもらう
     passed.hidden = !!bad.length || !!doubt;
     passed.lastElementChild!.replaceChildren(...ok.map(row));

@@ -245,3 +245,29 @@ export const dash = (p: Ring, closed: boolean, pattern: number[], offset: number
   if (cur && cur.length > 2) out.push(cur);
   return out;
 };
+
+/** 逆向きの変換。つぶれていて戻せないときは null */
+export const invert = (m: Mat): Mat | null => {
+  const d = m[0] * m[3] - m[1] * m[2];
+  if (!(Math.abs(d) > 1e-18)) return null;
+  const a = m[3] / d, b = -m[1] / d, c = -m[2] / d, e = m[0] / d;
+  return [a, b, c, e, -(a * m[4] + c * m[5]), -(b * m[4] + e * m[5])];
+};
+
+/** 輪郭を、へこみのない多角形 by の内側だけにする */
+export const cropRing = (r: Ring, by: Ring): Ring => {
+  const s = area(by) < 0 ? -1 : 1;
+  let out = r;
+  for (let i = 0, j = by.length - 2; i < by.length && out.length; j = i, i += 2) {
+    const ax = by[j], ay = by[j + 1], dx = (by[i] - ax) * s, dy = (by[i + 1] - ay) * s;
+    const side = (x: number, y: number) => dx * (y - ay) - dy * (x - ax);
+    const cur = out;
+    out = [];
+    for (let k = 0, q = cur.length - 2; k < cur.length; q = k, k += 2) {
+      const a = side(cur[q], cur[q + 1]), b = side(cur[k], cur[k + 1]);
+      if ((a >= 0) !== (b >= 0)) { const t = a / (a - b); out.push(cur[q] + (cur[k] - cur[q]) * t, cur[q + 1] + (cur[k + 1] - cur[q + 1]) * t); }
+      if (b >= 0) out.push(cur[k], cur[k + 1]);
+    }
+  }
+  return out.length >= 6 ? out : [];
+};

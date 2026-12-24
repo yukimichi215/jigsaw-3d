@@ -1,7 +1,8 @@
 import { cubic, type Mat } from './geom.ts';
 import type { Ring } from './types.ts';
 
-export interface SubPath { pts: Ring; closed: boolean }
+/** at は、曲線を折れ線にする前の頂点が pts の何番目にあるか */
+export interface SubPath { pts: Ring; closed: boolean; at?: number[] }
 
 const ARGS: Record<string, number> = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
 const NUM = /[\s,]*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y;
@@ -21,7 +22,7 @@ export const flattenPath = (d: string, tol: number): SubPath[] => {
     return +m[1];
   };
   const begin = () => {
-    if (!cur) { cur = { pts: [x, y], closed: false }; out.push(cur); }
+    if (!cur) { cur = { pts: [x, y], closed: false, at: [0] }; out.push(cur); }
     return cur.pts;
   };
   const cmd = /[\s,]*([a-zA-Z])/y;
@@ -86,6 +87,7 @@ export const flattenPath = (d: string, tol: number): SubPath[] => {
           x = ex; y = ey;
         }
       }
+      if (C !== 'M') (cur as SubPath | null)?.at?.push((cur as unknown as SubPath).pts.length / 2 - 1);
       prev = C;
     }
   }
