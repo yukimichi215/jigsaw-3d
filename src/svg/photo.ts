@@ -3,6 +3,7 @@ import { area, thin } from '../core/geom.ts';
 import type { Ring } from '../core/types.ts';
 import { differs, faded, hairlines, misfit, settle } from './settle.ts';
 import { apart, redraw, strokes } from './lines.ts';
+import { refill, solids } from './solid.ts';
 import { traceAlpha } from './trace.ts';
 import { ImportError, type Imported, type RawShape } from './import.ts';
 
@@ -664,6 +665,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
       for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = like[label[i]];
     }
     if (!toned && exact) {
+      refill(solids(raw.rgb, raw.w, raw.h, jpeg), label, exact, p.rgb, w, h, back, raw.rgb, raw.w, COLORS);
       const before = label.slice(), colors = exact.slice();
       sound = redraw(fine, label, exact, p.rgb, w, h, back, raw.w, jpeg);
       if (sound) {

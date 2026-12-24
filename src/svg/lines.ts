@@ -29,7 +29,7 @@ export const SAME = 30, ENOUGH = 24;
 /** 線を横切って調べる4つの向き */
 const WAYS = [[1, 0], [0, 1], [1, 1], [-1, 1]] as const;
 
-const gap = (a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number) => Math.hypot(a[i] - b[j], a[i + 1] - b[j + 1], a[i + 2] - b[j + 2]);
+export const gap = (a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number) => Math.hypot(a[i] - b[j], a[i + 1] - b[j + 1], a[i + 2] - b[j + 2]);
 export const apart = (a: RGB, b: RGB) => gap(a, 0, b, 0);
 
 /** hair は、できあがりで約0.37mmより細い線（長いほうを150mmとして）の長さの合計。色や濃さがあてにならない */
@@ -116,7 +116,7 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number): { fine: S
 };
 
 /** 集めた画素の、色ごとの中央の値を求める */
-class Tally {
+export class Tally {
   n = 0;
   private count = new Uint32Array(768);
   add(from: ArrayLike<number>, i: number) {
@@ -138,7 +138,7 @@ const HUB = 9;
 const SCRAP = 90;
 
 /** 線の色が同じとみなす差。暗い色どうしの差は目に見えにくい */
-const alike = (c: RGB) => (c[0] + c[1] + c[2] < 200 ? 42 : 22);
+export const alike = (c: RGB) => (c[0] + c[1] + c[2] < 200 ? 42 : 22);
 
 const light = (q: RGB) => 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
 /** a が、c の色みだけを薄くした色か */
@@ -283,15 +283,30 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
     // にじみの残りとして線の色にまとめたのに、その線から離れている画素は、となりの色のうち近いほうにする
     for (let j = 2 * w; j < w * (h - 2); j++) {
       if (!moved[j] || seen[j]) continue;
-      let to = -1, best = Infinity;
+      let to = -1, best = gap(rgb, 4 * j, colors[label[j]], 0);
       for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) {
         const e = j + y * w + x, d = moved[e] || label[e] < 0 ? Infinity : gap(rgb, 4 * j, colors[label[e]], 0);
         if (d < best) { best = d; to = label[e]; }
       }
       if (to >= 0) wrong.push([j, to]);
     }
-    for (const [j, l] of wrong) label[j] = l;
-    return wrong.length > 0;
+    // つながったかたまりごとに元の画像と比べ、近くなる所だけを直す
+    const to = new Map(wrong);
+    let some = false;
+    for (const s of to.keys()) {
+      const list = [s], next = [to.get(s)!];
+      to.delete(s);
+      let gain = 0;
+      for (let q = 0; q < list.length; q++) {
+        const i = list[q];
+        gain += gap(rgb, 4 * i, colors[label[i]], 0) - gap(rgb, 4 * i, colors[next[q]], 0);
+        for (const d of [-1, 1, -w, w]) { const l = to.get(i + d); if (l !== undefined) { to.delete(i + d); list.push(i + d); next.push(l); } }
+      }
+      if (gain <= 0) continue;
+      some = true;
+      list.forEach((i, q) => { label[i] = next[q]; });
+    }
+    return some;
   };
   if (!changed) return tidy(colors.map((_, j) => j)) ? sound : null;
   // 別の色の線が混ざっていた色は、にごっている。線を分けたあとの、太い所の画素だけで色を決め直す
