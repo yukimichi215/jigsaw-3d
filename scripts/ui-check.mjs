@@ -1,6 +1,7 @@
 // 実際の画面をひと通り操作して確かめる。先に npm start で起動しておく。
 // ブラウザーの自動操作には、この環境に入っている playwright を使う（このツールの部品には含めていない）。
 import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -73,13 +74,14 @@ const jobs = {
   async 埋め込みを止める() {
     const p = await open();
     // 別のサイトに見立てて、違うアドレスのページの中に入れる
-    const outside = 'http://127.0.0.1:9/';
-    await p.route(outside, (r) => r.fulfill({ contentType: 'text/html', body: `<iframe src="${URL_}" width="900" height="600"></iframe>` }));
+    const other = createServer((_, r) => r.writeHead(200, { 'content-type': 'text/html' }).end(`<iframe src="${URL_}" width="900" height="600"></iframe>`));
+    await new Promise((ok) => other.listen(0, '127.0.0.1', ok));
     p.removeAllListeners('console'); p.removeAllListeners('pageerror'); p.removeAllListeners('request');
-    await p.goto(outside);
+    await p.goto(`http://127.0.0.1:${other.address().port}/`);
     const f = p.frameLocator('iframe');
     await f.locator('.framed a').waitFor();
     assert.equal(await f.locator('button').count(), 0);
+    other.close();
   },
   async OFUSEへのリンク() {
     await Promise.all([[1280, 800], [390, 844]].map(async ([width, height]) => {
