@@ -19,6 +19,8 @@ export interface Stroke {
   size: number;
   /** 細くても、もっと太い濃い線と見くらべて、薄い色の線だと言いきれるか */
   sure: boolean;
+  /** 塗りと塗りの境目にもある線か。いろいろな色と接しているので、JPEGの色のにじみは打ち消し合っている */
+  rim?: boolean;
 }
 
 /** 線とみなす色の差、芯の色のそろい具合（薄いほうから1/4の所と、濃いほうから1/5の所の比）、幅（元の画素の数）、長さ */
@@ -31,6 +33,11 @@ const WAYS = [[1, 0], [0, 1], [1, 1], [-1, 1]] as const;
 
 export const gap = (a: ArrayLike<number>, i: number, b: ArrayLike<number>, j: number) => Math.hypot(a[i] - b[j], a[i + 1] - b[j + 1], a[i + 2] - b[j + 2]);
 export const apart = (a: RGB, b: RGB) => gap(a, 0, b, 0);
+
+/** 色から明るさを除いた、色みだけの差 */
+const hue = (q: RGB) => q.map((v) => v - light(q)) as RGB;
+/** JPEGで、にじみではなく別の色とみなす、色みの差 */
+const HUE = 24;
 
 /** 色 o が、a と b を混ぜた色からどれだけ離れているか */
 const aside = (o: RGB, a: RGB, b: RGB) => {
@@ -119,7 +126,7 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: bool
     s.size += q.core.length;
     s.of.push(q);
   }
-  const fine = sets.filter((s) => s.size >= ENOUGH).flatMap((s) => s.of.map((q) => ({ ...q, hex: s.hex, size: s.size })));
+  const fine = sets.filter((s) => s.size >= ENOUGH).flatMap((s) => s.of.map((q) => ({ ...q, hex: s.hex, size: s.size, rim: s.of.some((o) => o.core[0].over) })));
   return { fine, hair: (hair * 150) / Math.max(w, h) };
 };
 
@@ -129,32 +136,42 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: bool
  */
 const borders = (rgb: Uint8ClampedArray, w: number, h: number, taken: Uint8Array, jpeg: boolean): Stroke[] => {
   const n = w * h, R = 6, on = new Uint8Array(n), wide = new Float32Array(n), turn = new Uint8Array(n), one = new Uint8ClampedArray(n * 3), two = new Uint8ClampedArray(n * 3);
+  const dirs = [1, w, w + 1, w - 1];
+  // 色が落ち着く所までの距離。両側で別々に探す
+  const calm = (i: number, g: number, unit: number) => {
+    for (let s = 1; s * unit <= R; s++) if (gap(rgb, 4 * i, rgb, 4 * (i + s * g)) > STEP && gap(rgb, 4 * (i + s * g), rgb, 4 * (i + (s + 1) * g)) < (jpeg ? 14 : 6)) return s;
+    return 0;
+  };
+  // JPEGの色みは境目でにじみ、線がなくても、2つの色の間にない色が生まれる。次のどちらかの所だけを線とみる。
+  // 明るさが両側の間にないか、色みが両側の混ざりで説明できない所
+  const clear = (o: RGB, a: RGB, b: RGB) => (light(o) - light(a)) * (light(o) - light(b)) >= 12 * 12 || aside(hue(o), hue(a), hue(b)) >= HUE;
+  // 明るさは b に変わったのに、色みがまだ a に近い所。線がなければ、2つは同じ所で変わる
+  const lags = (i: number, d: number, a: RGB, b: RGB) => {
+    const o = at(i), c = at(i + d), p = hue(a), q = hue(b), v = p.map((e, m) => e - q[m]), l = v[0] ** 2 + v[1] ** 2 + v[2] ** 2;
+    if (l < 60 * 60 || Math.abs(light(a) - light(b)) < 40 || Math.abs(light(o) - light(b)) > 14 || Math.abs(light(c) - light(b)) > 14) return false;
+    return hue(c).reduce((t, e, m) => t + (e - q[m]) * v[m], 0) > 0.5 * l;
+  };
   const at = (i: number): RGB => [rgb[4 * i], rgb[4 * i + 1], rgb[4 * i + 2]];
   for (let y = R + 1; y < h - R - 1; y++) for (let x = R + 1; x < w - R - 1; x++) {
     const i = y * w + x;
     if (taken[i]) continue;
-    const o = at(i);
     let best = WIDE;
-    for (const [e, d] of [1, w, w + 1, w - 1].entries()) {
-      const unit = e < 2 ? 1 : Math.SQRT2;
+    for (let e = 0; e < 4; e++) {
+      const d = dirs[e], unit = e < 2 ? 1 : Math.SQRT2;
       if (gap(rgb, 4 * i, rgb, 4 * (i - R * d)) < STEP && gap(rgb, 4 * i, rgb, 4 * (i + R * d)) < STEP) continue;
-      // 両側で、色が落ち着く所を別々に探す
-      const calm = (g: number) => {
-        for (let s = 1; s * unit <= R; s++) if (gap(rgb, 4 * (i + s * g), rgb, 4 * (i + (s + 1) * g)) < (jpeg ? 14 : 6) && gap(rgb, 4 * i, rgb, 4 * (i + s * g)) > STEP) return s;
-        return 0;
-      };
-      const p = calm(-d), q = calm(d);
-      if (!p || !q || (p + q) * unit > WIDE + 2) continue;
-      const a = at(i - p * d), b = at(i + q * d);
-      if (apart(a, b) <= 24 || aside(o, a, b) < STEP) continue;
-      // JPEGの色みは境目でにじみ、2つの色の間にない色が生まれる。明るさが両側の間にない所だけを線とみる
-      if (jpeg && (light(o) - light(a)) * (light(o) - light(b)) < 12 * 12) continue;
+      const p = calm(i, -d, unit), q = p && calm(i, d, unit);
+      if (!q || (p + q) * unit > WIDE + 2) continue;
+      const o = at(i), a = at(i - p * d), b = at(i + q * d);
+      const far = aside(o, a, b);
+      if (apart(a, b) <= 24 || far < STEP) continue;
+      if (jpeg && !(clear(o, a, b) || lags(i, d, a, b) || lags(i, -d, b, a))) continue;
       let sum = 1, top = true;
       for (const [bg, len, g] of [[a, p, -d], [b, q, d]] as const) {
         const v = o.map((c, j) => c - bg[j]), l = v[0] ** 2 + v[1] ** 2 + v[2] ** 2;
         for (let s = 1; s < len; s++) {
           const c = at(i + s * g), t = ((c[0] - bg[0]) * v[0] + (c[1] - bg[1]) * v[1] + (c[2] - bg[2]) * v[2]) / l;
-          if (t > 1.02) top = false;
+          // 線のふちの、下地と混ざった画素は芯にしない
+          if (t > 1.02 || aside(c, a, b) > far * 1.02 + 1) top = false;
           sum += Math.min(1, Math.max(0, t));
         }
       }
@@ -230,10 +247,10 @@ const SCRAP = 90;
 export const alike = (c: RGB) => (c[0] + c[1] + c[2] < 200 ? 42 : 22);
 
 const light = (q: RGB) => 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
-/** a が、c の色みだけを薄くした色か */
+/** a が、c の色みだけを薄くした色か。2画素ほどの線なら、色みは1/3より多く残る */
 const washed = (a: RGB, c: RGB) => {
   const u = a.map((v) => v - light(a)), v = c.map((e) => e - light(c)), p = Math.hypot(...u), q = Math.hypot(...v);
-  return Math.abs(light(a) - light(c)) < 18 && p > 10 && p < q + 8 && u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > 0.85 * p * q;
+  return Math.abs(light(a) - light(c)) < 18 && p > Math.max(10, 0.35 * q) && p < q + 8 && u[0] * v[0] + u[1] * v[1] + u[2] * v[2] > 0.85 * p * q;
 };
 
 /** 取り込んだ色分けの中で、消えたり別の色になったりした線だけを、本当の色で引き直す。色が足りなければ colors に足す。引き直した線があれば、その範囲に1を入れて返す */
@@ -286,7 +303,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
       todo = q.core.filter(({ i }) => around(i, runs, 2));
     }
     changed = true;
-    if (mine < 0 && jpeg) tint.set(colors.length, { of: new Tally(), bg: q.bg });
+    if (mine < 0 && jpeg && !q.rim) tint.set(colors.length, { of: new Tally(), bg: q.bg });
     if (mine < 0) { mine = colors.length; colors.push(q.hex); used.push(1); mark.set(mine, q.hex); }
     const toward = (bg: RGB): [RGB, number] => { const v = q.hex.map((c, j) => c - bg[j]) as RGB; return [v, v[0] ** 2 + v[1] ** 2 + v[2] ** 2]; };
     const plan: { at: [number, number]; i: number; bg: RGB; back: number; over?: RGB; rear: number }[] = [], edges = new Map<number, number>();
