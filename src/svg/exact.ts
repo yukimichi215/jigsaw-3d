@@ -1,5 +1,5 @@
 import type { RGB } from '../core/color.ts';
-import { Tally, apart, gap, light, type Stroke } from './lines.ts';
+import { Tally, apart, gap, type Stroke } from './lines.ts';
 import type { Solid } from './solid.ts';
 
 /**
@@ -40,12 +40,7 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
   // 塗りの色。広い所から決める
   for (const s of [...solid].sort((a, b) => b.at.length - a.at.length)) {
     let l = find(s.hex, SAME * loose);
-    if (l < 0) {
-      // 細いかたまりは線の一部。JPEGではとなりの塗りの色みが混ざるので、明るさの同じ線の色があれば、それを使う
-      const own = s.slim ? fine.reduce<Stroke | null>((b, q) => (Math.abs(light(q.hex) - light(s.hex)) < 8 && apart(q.hex, s.hex) < Math.min(SAME * loose * 1.4, b ? apart(b.hex, s.hex) : Infinity) ? q : b), null) : null;
-      l = own ? find(own.hex, SAME * loose) : -1;
-      if (l < 0) { l = colors.length; colors.push(own?.hex ?? s.hex); if (colors.length > limit) return null; }
-    }
+    if (l < 0) { l = colors.length; colors.push(s.hex); if (colors.length > limit) return null; }
     for (const i of s.at) if (gap(raw, 4 * i, s.hex, 0) < PURE * loose) known[i] = l;
   }
   // 線の色
@@ -54,12 +49,21 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
     // 短い線の色が、ほかの2色を混ぜた色なら、線の交わる所や重なりのにじみ
     if (l < 0 && q.size < (jpeg ? 300 : 60) && mixed(q.hex, colors.map((_, j) => j), colors).off < (jpeg ? 28 : 10)) continue;
     if (l < 0) { l = colors.length; colors.push(q.hex); if (colors.length > limit) return null; }
-    for (const { i } of q.core) if (known[i] < 0 && gap(raw, 4 * i, q.hex, 0) < PURE * loose * 2) known[i] = l;
+  }
+  // 交点を通じて、色のちがう線どうしが1本に読まれることがある。画素ごとに見て、はっきり近い色がほかにあれば、そちらにする
+  for (const q of fine) {
+    const l = find(q.hex, SAME * loose * 1.4);
+    if (l >= 0) for (const { i } of q.core) {
+      if (known[i] >= 0) continue;
+      let to = l, best = gap(raw, 4 * i, colors[l], 0) - SAME;
+      colors.forEach((c, j) => { const d = gap(raw, 4 * i, c, 0); if (d < best) { best = d; to = j; } });
+      if (Math.min(gap(raw, 4 * i, colors[to], 0), gap(raw, 4 * i, q.hex, 0)) < PURE * loose * 2) known[i] = to;
+    }
   }
   const fix = new Map<number, RGB>();
   // JPEGの線の芯は、乱れでいくらか濃いめに読める。太さが2画素あまりあれば芯はほとんどにじまないので、まん中の値で決め直す
   if (jpeg) for (const l of new Set(fine.map((q) => find(q.hex, SAME * loose * 1.4)))) {
-    if (l < 0 || solid.some((s) => !s.slim && apart(s.hex, colors[l]) < SAME * loose)) continue;
+    if (l < 0 || solid.some((s) => apart(s.hex, colors[l]) < SAME * loose)) continue;
     const tally = new Tally();
     for (const q of fine) if (q.width >= 2.2 && find(q.hex, SAME * loose * 1.4) === l) for (const { i } of q.core) tally.add(raw, 4 * i);
     if (tally.n >= 100 && apart(tally.middle(), colors[l]) < 30) fix.set(l, tally.middle());
