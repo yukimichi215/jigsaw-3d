@@ -135,7 +135,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
   let changed = false;
   const sound = new Uint8Array(w * h);
   const spots: [number, number, number, number][] = [];
-  const mark = new Map<number, RGB>(), tint = new Map<number, number[][]>();
+  const mark = new Map<number, RGB>(), tint = new Map<number, { of: number[][]; bg: RGB }>();
   const used = colors.map(() => 0);
   for (const l of label) if (l >= 0) used[l]++;
   const near = (c: RGB, limit: number) => {
@@ -180,7 +180,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
       todo = q.core.filter(({ i }) => around(i, runs, 2));
     }
     changed = true;
-    if (mine < 0 && jpeg) tint.set(colors.length, [[], [], []]);
+    if (mine < 0 && jpeg) tint.set(colors.length, { of: [[], [], []], bg: q.bg });
     if (mine < 0) { mine = colors.length; colors.push(q.hex); used.push(1); mark.set(mine, q.hex); }
     const toward = (bg: RGB): [RGB, number] => { const v = q.hex.map((c, j) => c - bg[j]) as RGB; return [v, v[0] ** 2 + v[1] ** 2 + v[2] ** 2]; };
     const plan: { at: [number, number]; i: number; bg: RGB; back: number; edge: number }[] = [], edges = new Map<number, number>();
@@ -197,7 +197,7 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
         const j = 4 * (y * w + x);
         across.push(Math.min(1, Math.max(0, ((rgb[j] - bg[0]) * v[0] + (rgb[j + 1] - bg[1]) * v[1] + (rgb[j + 2] - bg[2]) * v[2]) / l)));
       }
-      const was = tint.get(mine), full = light(q.hex) - light(bg);
+      const was = tint.get(mine)?.of, full = light(q.hex) - light(bg);
       if (was && Math.abs(full) > 30) {
         // JPEGは色みを粗くしか記録しないので、細い線の色みは両わきへ広がって薄まる。明るさは確かなので、線を横切った色みの合計を、明るさで測った太さで割って戻す
         const c = [0, 0, 0], wide = Math.round((r + 4 * k) / Math.hypot(...way));
@@ -294,8 +294,12 @@ export const redraw = (list: Stroke[], label: Int8Array, colors: RGB[], rgb: Uin
   const middle = (t: number[][]) => t.map((v) => v.sort((a, b) => a - b)[v.length >> 1]) as RGB;
   const into = colors.map((_, j) => j);
   colors.forEach((c, j) => {
-    const own = tint.get(j);
-    if (own && own[0].length >= ENOUGH) { colors[j] = middle(own); return; }
+    // 戻した色みは、下地の色みから離れる向きのときだけ使う。近づくなら、わきの別の色を拾っている
+    const own = tint.get(j), seen = mark.get(j);
+    if (own && seen && own.of[0].length >= ENOUGH) {
+      const to = middle(own.of), hue = (a: RGB, b: RGB) => a.map((v, c) => v - light(a) - b[c] + light(b)), move = hue(to, seen), back = hue(own.bg, seen);
+      if (Math.hypot(...move) < 60 && move[0] * back[0] + move[1] * back[1] + move[2] * back[2] <= 0) { colors[j] = to; return; }
+    }
     const t = thick[j], line = mark.get(j);
     let m = t[0].length > 40 ? middle(t) : slim[j][0].length > 40 ? middle(slim[j]) : line;
     // 広げた画像では、細い線のまん中が本来より少し濃く写る。元の画素から読んだ色があれば、そちらを使う
