@@ -1,7 +1,7 @@
 import type { CrossSection, ManifoldToplevel } from '../../vendor/manifold/manifold.d.ts';
 import { boardRing } from './board.ts';
 import { mergeColors, pickColors } from './color.ts';
-import { artLines, makeCells } from './cut.ts';
+import { artLines, cutKey, digest, makeCells, reuseCells, saveCut, type Cells } from './cut.ts';
 import { digitRings } from './digits.ts';
 import { auditStl, stl, threeMF, type Audit, type ColoredItem, type Mesh, type Placed } from './formats.ts';
 import { area, bounds, hitBox, inRings, ringsDist, thin, EMPTY_BOX, type Box } from './geom.ts';
@@ -61,6 +61,8 @@ export class Engine {
   private trash: { delete(): void }[] = [];
   private kept: { delete(): void }[] = [];
   private planKey: unknown[] = [];
+  /** 計算のもとにした、覚えてあった分け方の印 */
+  private planCut: string | undefined;
   private plan: Plan | null = null;
   private solids: { pieces: Mesh[]; tray: Mesh | null; volumes: number[]; trayVolume: number; audits: Audit[] } | null = null;
   private cuts: PieceCut[] | null = null;
@@ -497,7 +499,7 @@ export class Engine {
     const s = doc.settings;
     const { bedW: _w, bedD: _d, baseHex: _h, lockRatio: _l, ratio: _r, ...shape } = s;
     const key = [doc.shapes, JSON.stringify([doc.colors.map((c) => [c.id, c.height]), shape, doc.artW, doc.artH])];
-    if (this.plan && key.every((k, i) => k === this.planKey[i])) return this.plan;
+    if (this.plan && key.every((k, i) => k === this.planKey[i]) && (doc.cut?.id === this.planCut || doc.cut?.id === this.plan.layout.cut?.id)) return this.plan;
     for (const o of this.kept) o.delete();
     this.kept = [];
     this.plan = null;
@@ -531,31 +533,56 @@ export class Engine {
     this.progress('ピースに分けています', 0);
     const boardRings = this.rings(board);
     const edge = boardRings.map((r) => thin([...r, r[0], r[1]], 0.08).slice(0, -2));
-    const art = s.dodge ? artLines([...whole.values()].flatMap((c) => this.rings(c)), W, H) : undefined;
     let shrunk: CS[] = [], cutArea = 0, split = 1, overlap = 0;
-    let best: { weak: number; shrunk: CS[]; cutArea: number; overlap: number } | null = null, sound = 0;
     const outers = (f: CS) => this.rings(f).filter((r) => area(r) > 0);
-    // 折れやすいピースを減らすための、やり直しの回数。ピースがとても多いときは、時間がかかるわりに減らないので、やり直さない
-    const tries = s.count > 150 ? 0 : 3;
-    // 分割線が重なってピースどうしが重なる場合や、くびれてちぎれたピースがある場合は、利用者に頼まず自動でやり直す
-    for (let k = 0; k < 8 && (Math.abs(cutArea - 1) > 0.002 || split || overlap > 0.05); k++) {
-      const cells = makeCells(W, H, edge, {
-        layout: s.layout, tab: s.tab, count: s.count, seed: s.seed + k * 7919, tabSize: s.tabSize, jitter: s.jitter, gap: s.gap, art,
-      });
+    const inset = (frags: CS[], gap: number) => frags.map((f) => this.simple(this.grow(this.grow(this.simple(f, 0.012), -gap / 2 - TINY, 'Miter'), TINY), 0.004)).filter((f) => f.area() > 1);
+    /** 板を切って、正しく分けられたかを調べる */
+    const chop = (cells: Ring[]) => {
       const frags = this.fragments(cells, board, s);
       // 面積の合計だけでは、重なりと欠けが打ち消し合って見逃す。重なりは直接調べる
       overlap = frags.reduce((q, f) => q + f.area(), 0) - this.union(frags).area();
       cutArea = frags.reduce((q, f) => q + f.area(), 0) / board.area();
-      shrunk = frags.map((f) => this.simple(this.grow(this.grow(this.simple(f, 0.012), -s.gap / 2 - TINY, 'Miter'), TINY), 0.004)).filter((f) => f.area() > 1);
+      shrunk = inset(frags, s.gap);
       split = shrunk.filter((f) => outers(f).length > 1).length;
-      if (!s.dodge || Math.abs(cutArea - 1) > 0.002 || split || overlap > 0.05) continue;
-      // できたピースを、書き出し前の検査と同じ方法で調べ、折れやすいものがあれば、別の分け方も試して少ないほうを使う
-      const weak = this.weakPieces(shrunk).length;
-      if (!best || weak < best.weak) best = { weak, shrunk, cutArea, overlap };
-      if (!weak || ++sound > tries) break;
-      split = 1;
+      return frags;
+    };
+    const wrong = () => Math.abs(cutArea - 1) > 0.002 || split > 0 || overlap > 0.05;
+
+    // 前に決めた分け方があれば、それを使う。決め直すのは、個数などを変えたときと、板や絵が大きく変わって合わなくなったときだけ
+    const mark = digest(doc.shapes.flatMap((q) => q.rings)), design = cutKey(s), old = doc.cut?.key === design ? doc.cut : null;
+    const plain = () => artLines(doc.shapes.flatMap((q) => q.rings.map((r) => r.map((v, k) => v * pos.scale + (k % 2 ? pos.oy : pos.ox)))), W, H);
+    let cut = old;
+    if (old) {
+      const same = old.art === mark && Math.max(...[pos.scale / old.scale - 1, pos.ox - old.ox, pos.oy - old.oy, W - old.w, H - old.h].map(Math.abs)) < 1e-6;
+      const got = reuseCells(old, W, H, edge, s, pos, same ? null : plain);
+      const frags = got && chop(got.cells);
+      if (!frags || wrong()) cut = null;
+      // すき間を変えただけで結果が変わらないよう、折れやすさは、分け方を決めたときのすき間で比べる
+      else if (!same && this.weakPieces(s.gap === old.gap ? shrunk : inset(frags, old.gap)).length > old.weak) cut = null;
     }
-    if (best) { ({ shrunk, cutArea, overlap } = best); }
+    if (!cut) {
+      const art = s.dodge ? artLines([...whole.values()].flatMap((c) => this.rings(c)), W, H) : undefined;
+      // 試し印刷のあとで、すき間を少し広げても折れやすくならないよう、余裕を見て決める
+      const room = s.dodge ? Math.max(s.gap, 0.3) : s.gap;
+      let best: { weak: number; shrunk: CS[]; cutArea: number; overlap: number; made: Cells } | null = null, sound = 0, made!: Cells;
+      // 折れやすいピースを減らすための、やり直しの回数。ピースが多いときは、時間がかかるわりに減らないので、ひかえる
+      const tries = s.count > 150 ? 0 : s.count > 60 ? 1 : 3;
+      // 分割線が重なってピースどうしが重なる場合や、くびれてちぎれたピースがある場合は、利用者に頼まず自動でやり直す
+      for (let k = 0; k < 8; k++) {
+        made = makeCells(W, H, edge, {
+          layout: s.layout, tab: s.tab, count: s.count, seed: s.seed + k * 7919, tabSize: s.tabSize, jitter: s.jitter, gap: room, art,
+        });
+        const frags = chop(made.cells);
+        if (wrong()) continue;
+        if (!s.dodge) break;
+        // できたピースを、書き出し前の検査と同じ方法で調べ、折れやすいものがあれば、別の分け方も試して少ないほうを使う
+        const weak = this.weakPieces(s.gap === room ? shrunk : inset(frags, room)).length;
+        if (!best || weak < best.weak) best = { weak, shrunk, cutArea, overlap, made };
+        if (!weak || ++sound > tries) break;
+      }
+      if (best) ({ shrunk, cutArea, overlap, made } = best);
+      cut = saveCut(made, { key: design, art: mark, ...pos, w: W, h: H, gap: room, weak: best?.weak ?? this.weakPieces(shrunk).length }, s.tab, s.dodge ? plain() : undefined);
+    }
     const pieces = shrunk
       // どうしてもちぎれるときは、いちばん大きいかたまりだけを残す
       .map((f) => {
@@ -597,11 +624,12 @@ export class Engine {
     }));
 
     const layout: LayoutResult = {
-      board: boardRings, pieces: pieces.map((p) => this.rings(p)), ...pos, width: W, height: H,
+      board: boardRings, pieces: pieces.map((p) => this.rings(p)), ...pos, width: W, height: H, cut,
     };
     this.kept = this.sweep(new Set<unknown>([board, crushed, ...pieces, ...tiers.flatMap((t) => [t.section, ...t.colors.map((c) => c.section)])]));
     this.plan = { board, pieces, tiers, lost, layout, cutArea, overlap, crushed };
     this.planKey = key;
+    this.planCut = doc.cut?.id;
     return this.plan;
   }
 
@@ -1198,7 +1226,7 @@ export class Engine {
 
   private pair(L: number, s: Settings, gap: number): Ring[] {
     const board: Ring[] = [[0, 0, 2 * L, 0, 2 * L, L, 0, L]];
-    const cells = makeCells(2 * L, L, board, { layout: 'grid', tab: s.tab, count: 2, seed: 1, tabSize: s.tabSize, jitter: 0, gap });
+    const cells = makeCells(2 * L, L, board, { layout: 'grid', tab: s.tab, count: 2, seed: 1, tabSize: s.tabSize, jitter: 0, gap }).cells;
     return cells.map((c) => this.rings(this.and(this.cs([c]), this.cs(board)))[0]);
   }
 }

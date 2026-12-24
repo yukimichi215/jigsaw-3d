@@ -1,7 +1,7 @@
 import type { BuildResult, Doc } from './core/types.ts';
 import { h, icon, toast } from './ui/dom.ts';
 import { shiftShape } from './ui/edit.ts';
-import { engine } from './ui/engine.ts';
+import { engine, keepCut } from './ui/engine.ts';
 import { autosave, openFile, rememberPrinter, restore, wide } from './ui/files.ts';
 import { compare, duplicate, go, panels, pickFile, removeSelected, report, saveProject, startDrawing, toolbar, toolKeys, toolOptions } from './ui/panels.ts';
 import { Stage2D } from './ui/stage2d.ts';
@@ -94,7 +94,7 @@ let layoutTimer = 0, buildTimer = 0, saveTimer = 0, savedDoc: Doc | null = null;
 const sameSolid = (a: Doc, b: Doc) => a === b || (a.shapes === b.shapes && shapeKey(a) === shapeKey(b));
 const shapeKey = (d: Doc) => {
   const { baseHex: _, bedW: _w, bedD: _d, lockRatio: _l, ratio: _r, ...s } = d.settings;
-  return JSON.stringify([d.colors.map((c) => [c.id, c.height]), s, d.artW, d.artH]);
+  return JSON.stringify([d.colors.map((c) => [c.id, c.height]), s, d.artW, d.artH, d.cut?.id]);
 };
 let platesFor: Doc | null = null;
 
@@ -116,6 +116,8 @@ const compute = () => {
           const l = await engine.layout(d);
           if (store.session !== at || store.doc !== d && !(store.doc && sameSolid(store.doc, d))) return;
           store.layout = l;
+          if (store.doc) keepCut(store.doc, l.cut, store.doc === d || store.doc.cut?.id === d.cut?.id);
+          savedDoc = null;
           flat.highlight = [];
           store.emit();
         } catch (e) { report(e); }

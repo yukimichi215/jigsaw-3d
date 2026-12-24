@@ -227,6 +227,13 @@ const jobs = {
     await show('くっきり', '<linearGradient id="g"><stop offset=".5" stop-color="#e6352b"/><stop offset=".5" stop-color="#1f7fd1"/></linearGradient><circle cx="300" cy="300" r="200" fill="url(#g)"/><rect x="500" y="500" width="400" height="400" fill="#8e44ad" style="clip-path:circle(150px at 200px 200px)"/><rect x="560" y="80" width="360" height="300" rx="60" fill="none" stroke="#222" stroke-width="14" stroke-dasharray="50 30"/>');
     assert.doesNotMatch(await p.locator('.notes').count() ? await p.textContent('.notes') : '', /違って|再現|置き換え/);
     assert.equal((await p.locator('.canvas2d [data-id]').evaluateAll((l) => [...new Set(l.map((e) => e.getAttribute('fill')))])).length, 5);
+    // スタイル欄に引用符つきで書いた参照も、消さずに使う。くり返すしま模様も再現する
+    await show('引用符', '<style>.a{fill:url("#g")}.b{clip-path:url( \'#c\' )}</style><linearGradient id="g" spreadMethod="repeat" x2=".2"><stop offset=".5" stop-color="#ffd400"/><stop offset=".5" stop-color="#222222"/></linearGradient><clipPath id="c"><circle cx="700" cy="700" r="150"/></clipPath><rect class="a" x="100" y="100" width="400" height="400"/><rect class="b" x="500" y="500" width="400" height="400" fill="#8e44ad"/>');
+    assert.doesNotMatch(await p.locator('.notes').count() ? await p.textContent('.notes') : '', /違って|再現|置き換え|省きました/);
+    assert.equal((await p.locator('.canvas2d [data-id]').evaluateAll((l) => [...new Set(l.map((e) => e.getAttribute('fill')))])).length, 4);
+    // 外部への参照を消したら、知らせる
+    await show('外部', '<rect x="100" y="100" width="400" height="400" fill="#e03a3a"/><rect x="500" y="500" width="400" height="400" fill="url(https://example.invalid/a.svg#g)"/>');
+    assert.match(await p.textContent('.notes'), /別のファイル/);
     // 再現できない物は、開いたときと「確認と保存」の両方で知らせる
     await show('影', '<filter id="f"><feDropShadow dx="20" dy="20" stdDeviation="8"/></filter><rect x="200" y="200" width="500" height="500" fill="#e03a3a" filter="url(#f)"/>');
     assert.match(await p.textContent('.notes'), /影/);
@@ -427,7 +434,7 @@ const jobs = {
         await p.setInputFiles('#file', { name: 'old.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(old)) });
         await p.waitForTimeout(500);
         await step(p, 4);
-        for (const d of await p.locator('#panel details:not([open]):visible').all()) await d.locator('> summary').click();
+        await p.locator('#panel details').evaluateAll((l) => l.forEach((d) => { d.open = true; }));
         assert.equal(JSON.parse((await save(p, l)).data).doc.settings.dodge, false);
       }
     }
@@ -459,6 +466,39 @@ const jobs = {
     await idle(p);
     console.log('    図形3000個', Date.now() - t, 'ms');
     await p.screenshot({ path: `${OUT}/many.png` });
+  },
+  async 切れ目が動かない() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    await p.click('text=ロケット');
+    await p.waitForSelector('.canvas2d [data-id]');
+    await idle(p);
+    const num = (label) => p.locator(`#panel input[aria-label="${label}（数値で入力）"]`);
+    const put = async (label, v) => {
+      await step(p, 3);
+      await p.locator('#panel details').evaluateAll((l) => l.forEach((d) => { d.open = true; }));
+      await num(label).fill(String(v)); await num(label).press('Enter');
+    };
+    const cut = async () => {
+      await idle(p);
+      await step(p, 4);
+      await p.locator('#panel details').evaluateAll((l) => l.forEach((d) => { d.open = true; }));
+      return JSON.parse((await save(p, '作業ファイル')).data).doc.cut.id;
+    };
+    const first = await cut();
+    // 計算が終わるのを待たずに続けて変えても、覚えた切れ目を使う
+    await put('ピースのすき間', 0.3); await put('ノズルの太さ', 0.6); await put('絵のまわりの余白', 6);
+    assert.equal(await cut(), first, 'すき間、ノズルの太さ、余白を変えても同じ切れ目');
+    await step(p, 3);
+    await p.click('button.dice');
+    const second = await cut();
+    assert.notEqual(second, first, 'ちがう分け方にすると変わる');
+    await p.click('[aria-label^="元に戻す"]');
+    assert.equal(await cut(), first, '元に戻すと、前の切れ目に戻る');
+    // 開き直しても同じ
+    await p.waitForTimeout(1200);
+    await p.reload();
+    await p.waitForSelector('.canvas2d [data-id]');
+    assert.equal(await cut(), first, '開き直しても同じ切れ目');
   },
   async やり直しと直し方() {
     const p = await open({ viewport: { width: 1280, height: 800 } });

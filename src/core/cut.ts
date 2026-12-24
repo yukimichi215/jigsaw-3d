@@ -1,5 +1,5 @@
 import { cubic, hitBox, inRings, ringsDist, rng, segDist2, bounds, type Box } from './geom.ts';
-import type { CutLayout, Ring, TabStyle } from './types.ts';
+import type { CutLayout, Ring, SavedCut, Settings, TabStyle } from './types.ts';
 
 export interface CutOptions {
   layout: CutLayout; tab: TabStyle; count: number; seed: number;
@@ -55,115 +55,246 @@ export const artLines = (art: Ring[], w: number, h: number): ArtLines => {
   return { along, around };
 };
 
-/** 分割線を作る。戻り値はピースのもとになる多角形（外周は板より外まで広げてある） */
-export const makeCells = (w: number, h: number, board: Ring[], o: CutOptions): Ring[] => {
+/** 1本の分割線の決め方。出っぱりの幅 t が0なら、まっすぐな線 */
+interface Edge { a: number; b: number; t: number; shift: number; bend: number; dir: number }
+
+/** 絵が板のどこに置かれているか */
+export interface ArtSpot { scale: number; ox: number; oy: number }
+
+/** 切り方の設計だけを取り出したもの。変えると、分け方を決め直す設定を並べる */
+export const cutKey = (s: Settings) => JSON.stringify([s.board, s.layout, s.tab, s.count, s.seed, s.tabSize, s.jitter, s.dodge]);
+
+const link = (a: number, b: number) => (a < b ? `${a}_${b}` : `${b}_${a}`);
+
+/** 1本の分割線の形。knob は、出っぱりの部分の点の番号 */
+const curveOf = (net: Net, e: Edge, tab: TabStyle): { pts: Ring; knob: [number, number] } => {
+  const [ax, ay] = net.verts[e.a], [bx, by] = net.verts[e.b];
+  if (!e.t) return { pts: [ax, ay, bx, by], knob: [1, 0] };
+  const { unit, knob } = profile(tab, e.t, e.shift, e.bend), pts: Ring = [];
+  for (let i = 0; i < unit.length; i += 2) {
+    const u = unit[i], v = unit[i + 1] * e.dir;
+    pts.push(ax + (bx - ax) * u - (by - ay) * v, ay + (by - ay) * u + (bx - ax) * v);
+  }
+  pts[0] = ax; pts[1] = ay; pts[pts.length - 2] = bx; pts[pts.length - 1] = by;
+  return { pts, knob };
+};
+
+/** 角と角を結ぶ分割線を引く道具。引いた線どうしが近づきすぎないかも調べる */
+const loom = (net: Net, w: number, h: number, board: Ring[], cell: number, o: { tab: TabStyle; tabSize: number; gap: number; careful: boolean; art?: ArtLines }) => {
+  // 辺ごとに、共有するピースを調べる
+  const use = new Map<string, number>();
+  for (const c of net.cells) c.forEach((v, i) => {
+    const k = link(v, c[(i + 1) % c.length]);
+    use.set(k, (use.get(k) ?? 0) + 1);
+  });
+  const pairs = [...use].filter(([, n]) => n > 1).map(([k]) => k.split('_').map(Number) as [number, number]);
+  const curves = new Map<string, { pts: Ring; box: Box; edge: Edge }>();
+  for (const [a, b] of pairs) {
+    const pts = [...net.verts[a], ...net.verts[b]];
+    curves.set(link(a, b), { pts, box: bounds([pts]), edge: { a, b, t: 0, shift: 0, bend: 0, dir: 1 } });
+  }
+  const guard = Math.max(1.1, cell * 0.07) + o.gap;
+  const inside = (x: number, y: number) => inRings(board, x, y) && ringsDist(board, x, y) > guard;
+  const length = (a: number, b: number) => Math.hypot(net.verts[b][0] - net.verts[a][0], net.verts[b][1] - net.verts[a][1]);
+  // 首が細いと折れやすいので、仕上がりで1.2mmを下回らない太さにする
+  const width = (len: number, size: number, loose = 0) => Math.max(o.tab === 'wave' ? 0 : (0.95 + (o.gap - loose) / 2) / len, Math.min(0.125, (0.1 * o.tabSize * size * cell) / len));
+  const draw = (e: Edge) => curveOf(net, e, o.tab);
+  /** ほかの分割線や板のふちと、近づきすぎずに引けるか。loose は、許す幅をゆるめる長さ(mm) */
+  const fits = (e: Edge, pts: Ring, knob: [number, number], loose = 0) => {
+    const self = curves.get(link(e.a, e.b)), box = bounds([pts]), g = guard - loose, thin = 1.24 + o.gap - loose;
+    if (o.careful && pinched(pts, thin)) return false;
+    for (let i = knob[0]; i <= knob[1]; i++) if (!inside(pts[2 * i], pts[2 * i + 1])) return false;
+    for (const c of curves.values()) {
+      if (c === self || !hitBox(box, c.box, g)) continue;
+      const q = c.edge, near = q.a === e.a || q.a === e.b || q.b === e.a || q.b === e.b;
+      if (!clear(pts, knob, c.pts, g, near)) return false;
+      if (o.careful && squeezed(pts, c.pts, thin)) return false;
+    }
+    return true;
+  };
+  const put = (e: Edge, pts: Ring) => { curves.set(link(e.a, e.b), { pts, box: bounds([pts]), edge: e }); };
+  /** 出っぱりの付いた線を引く。付けられなければ、いまの線のまま残す。絵の線に沿う度合いが limit より小さい線だけを使う */
+  const pick = (a: number, b: number, shift: number, bend: number, first: number, limit = Infinity) => {
+    // 首の幅が細すぎる出っぱりは折れるので付けない
+    const len = length(a, b);
+    let least = limit, dir = first;
+    if (len < (o.tab === 'wave' ? 3 : 5.5)) return false;
+    const attempt = (size: number, sh: number, d: number, bd: number, extra = 0, loose = 0) => {
+      const e = { a, b, t: width(len, size, loose), shift: sh, bend: bd, dir: d }, { pts, knob } = draw(e), price = o.art ? o.art.along(pts) + extra : 0;
+      if (price >= least || !fits(e, pts, knob, loose)) return false;
+      least = price;
+      put(e, pts);
+      return true;
+    };
+    if (o.art) {
+      // 出っぱりの位置、向き、大きさ、曲がり方を変えてみて、絵の線にいちばん沿わないものを選ぶ。もとの形に近いものを優先する
+      seek: for (const size of [1, 0.88, 0.76, 0.64]) for (const sh of [shift, ...SHIFTS]) for (const more of BENDS) for (const d of [dir, -dir]) {
+        const extra = (1 - size) * 1.5 + Math.abs(more) * 3;
+        if (extra < least) attempt(size, sh, d, bend + more, extra);
+        if (least === 0) break seek;
+      }
+      if (least < limit) return true;
+      if (limit < Infinity) return false;
+    }
+    // 引っかかりがなくなるよりは、少し細くても付ける
+    for (const loose of o.careful ? [0.1, 0.2] : [0]) for (const size of [1, 0.88, 0.76, 0.64, 0.5]) for (const sh of [shift, 0, -shift]) for (let f = 0; f < 2; f++) {
+      if (attempt(size, sh, dir, bend, 0, loose)) return true;
+      dir = -dir;
+    }
+    return false;
+  };
+  const cells = () => {
+    const pad = Math.max(w, h) * 0.1 + 5;
+    return net.cells.map((c) => {
+      const out: Ring = [];
+      c.forEach((v, i) => {
+        const n = c[(i + 1) % c.length];
+        const e = curves.get(link(v, n));
+        if (e) {
+          const p = e.pts;
+          if (e.edge.a === v) for (let q = 0; q < p.length - 2; q += 2) out.push(p[q], p[q + 1]);
+          else for (let q = p.length - 2; q > 0; q -= 2) out.push(p[q], p[q + 1]);
+          return;
+        }
+        // 外周の辺は、板の外側へ回り込ませる
+        const [x0, y0] = net.verts[v], [x1, y1] = net.verts[n];
+        const eps = 1e-3;
+        const nx = x0 < eps && x1 < eps ? -pad : x0 > w - eps && x1 > w - eps ? pad : 0;
+        const ny = y0 < eps && y1 < eps ? -pad : y0 > h - eps && y1 > h - eps ? pad : 0;
+        out.push(x0, y0, x0 + nx, y0 + ny, x1 + nx, y1 + ny);
+      });
+      return out;
+    });
+  };
+  return { pairs, curves, length, width, draw, fits, put, pick, cells };
+};
+
+/** 決めた分割線。cells はピースのもとになる多角形（外周は板より外まで広げてある） */
+export interface Cells { cells: Ring[]; net: Net; edges: Edge[] }
+
+/** 分割線を新しく決める */
+export const makeCells = (w: number, h: number, board: Ring[], o: CutOptions): Cells => {
   const rand = rng(o.seed);
   const boardArea = Math.abs(sampleArea(w, h, board));
   const net = o.layout === 'grid'
     ? gridNet(w, h, Math.max(1, Math.round((o.count * w * h) / boardArea)), o.jitter, rand)
     : randomNet(w, h, board, o.count, o.jitter, rand);
   const cell = Math.sqrt(boardArea / o.count);
-
-  if (o.art) dodge(net, w, h, cell * 0.1, o.art);
-
-  // 辺ごとに、共有するピースを調べる
-  const use = new Map<string, number>();
-  const key = (a: number, b: number) => (a < b ? `${a}_${b}` : `${b}_${a}`);
-  for (const c of net.cells) c.forEach((v, i) => {
-    const k = key(v, c[(i + 1) % c.length]);
-    use.set(k, (use.get(k) ?? 0) + 1);
-  });
-  const edges = [...use].filter(([, n]) => n > 1).map(([k]) => k.split('_').map(Number) as [number, number]);
-  const curves = new Map<string, { pts: Ring; box: Box; a: number; b: number }>();
-  for (const [a, b] of edges) {
-    const pts = [...net.verts[a], ...net.verts[b]];
-    curves.set(key(a, b), { pts, box: bounds([pts]), a, b });
+  if (o.art) {
+    // 角を1つずつずらすと、そろった形が乱れる。不ぞろいさが小さいマス目では、列や行をまるごとずらす
+    if (o.layout === 'grid' && o.jitter < 0.25) slide(net, w, h, cell * 0.15, o.art);
+    if (dodgeReach(o)) dodge(net, w, h, cell * dodgeReach(o), o.art);
   }
-
-  const guard = Math.max(1.1, cell * 0.07) + o.gap;
-  const inside = (x: number, y: number) => inRings(board, x, y) && ringsDist(board, x, y) > guard;
-  for (const [a, b] of edges) {
-    const self = curves.get(key(a, b))!;
-    const [ax, ay] = net.verts[a], [bx, by] = net.verts[b];
-    const len = Math.hypot(bx - ax, by - ay);
-    let dir = rand() < 0.5 ? 1 : -1;
-    const shift = (rand() - 0.5) * 0.22 * o.jitter, bend = (rand() - 0.5) * 0.09 * o.jitter;
-    let least = Infinity;
-    const tryCurve = (size: number, sh: number, d: number, bend: number, extra = 0) => {
-      // 首が細いと折れやすいので、仕上がりで1.2mmを下回らない太さにする
-      const t = Math.max(o.tab === 'wave' ? 0 : (0.95 + o.gap / 2) / len, Math.min(0.125, (0.1 * o.tabSize * size * cell) / len));
-      const { unit, knob } = profile(o.tab, t, sh, bend);
-      const pts: Ring = [];
-      for (let i = 0; i < unit.length; i += 2) {
-        const u = unit[i], v = unit[i + 1] * d;
-        pts.push(ax + (bx - ax) * u - (by - ay) * v, ay + (by - ay) * u + (bx - ax) * v);
-      }
-      pts[0] = ax; pts[1] = ay; pts[pts.length - 2] = bx; pts[pts.length - 1] = by;
-      const price = o.art ? o.art.along(pts) + extra : 0;
-      if (price >= least || (o.art && pinched(pts, 1.24 + o.gap))) return false;
-      const box = bounds([pts]);
-      for (let i = knob[0]; i <= knob[1]; i++) if (!inside(pts[2 * i], pts[2 * i + 1])) return false;
-      for (const c of curves.values()) {
-        if (c === self || !hitBox(box, c.box, guard)) continue;
-        const near = c.a === a || c.a === b || c.b === a || c.b === b;
-        if (!clear(pts, knob, c.pts, guard, near)) return false;
-        if (o.art && squeezed(pts, c.pts, 1.24 + o.gap)) return false;
-      }
-      least = price;
-      self.pts = pts; self.box = box;
-      return true;
-    };
-    // 首の幅が細すぎる出っぱりは折れるので付けない
-    const minLen = o.tab === 'wave' ? 3 : 5.5;
-    if (len < minLen) continue;
-    if (o.art) {
-      // 出っぱりの位置、向き、大きさ、曲がり方を変えてみて、絵の線にいちばん沿わないものを選ぶ。もとの形に近いものを優先する
-      pick: for (const size of [1, 0.88, 0.76, 0.64]) for (const sh of [shift, ...SHIFTS]) for (const more of BENDS) for (const d of [dir, -dir]) {
-        const extra = (1 - size) * 1.5 + Math.abs(more) * 3;
-        if (extra < least) tryCurve(size, sh, d, bend + more, extra);
-        if (least === 0) break pick;
-      }
-      if (least < Infinity) continue;
-    }
-    search: for (const size of [1, 0.88, 0.76, 0.64, 0.5]) for (const sh of [shift, 0, -shift]) for (let f = 0; f < 2; f++) {
-      if (tryCurve(size, sh, dir, bend)) break search;
-      dir = -dir;
-    }
+  const l = loom(net, w, h, board, cell, { ...o, careful: !!o.art });
+  for (const [a, b] of l.pairs) {
+    const dir = rand() < 0.5 ? 1 : -1, shift = (rand() - 0.5) * 0.22 * o.jitter, bend = (rand() - 0.5) * 0.09 * o.jitter;
+    l.pick(a, b, shift, bend, dir);
   }
+  return { cells: l.cells(), net, edges: [...l.curves.values()].map((c) => c.edge) };
+};
 
-  const pad = Math.max(w, h) * 0.1 + 5;
-  return net.cells.map((c) => {
-    const out: Ring = [];
-    c.forEach((v, i) => {
-      const n = c[(i + 1) % c.length];
-      const e = curves.get(key(v, n));
-      if (e) {
-        const p = e.pts;
-        if (e.a === v) for (let q = 0; q < p.length - 2; q += 2) out.push(p[q], p[q + 1]);
-        else for (let q = p.length - 2; q > 0; q -= 2) out.push(p[q], p[q + 1]);
-        return;
-      }
-      // 外周の辺は、板の外側へ回り込ませる
-      const [x0, y0] = net.verts[v], [x1, y1] = net.verts[n];
-      const eps = 1e-3;
-      const nx = x0 < eps && x1 < eps ? -pad : x0 > w - eps && x1 > w - eps ? pad : 0;
-      const ny = y0 < eps && y1 < eps ? -pad : y0 > h - eps && y1 > h - eps ? pad : 0;
-      out.push(x0, y0, x0 + nx, y0 + ny, x1 + nx, y1 + ny);
-    });
-    return out;
+/** 分割線のそばに絵の線がどれだけあるかを、角と辺ごとに測る。あとで絵や大きさが変わったとき、悪くなった所を見つけるのに使う */
+const measure = (net: Net, edges: Edge[], tab: TabStyle, art: ArtLines) => ({
+  near: net.verts.map(([x, y]) => art.around(x, y)),
+  cost: edges.map((e) => art.along(curveOf(net, e, tab).pts)),
+});
+
+/** 覚えておく形にまとめる */
+export const saveCut = (c: Cells, base: Omit<SavedCut, 'id' | 'verts' | 'cells' | 'edges' | 'near' | 'cost'>, tab: TabStyle, art?: ArtLines): SavedCut => {
+  const m = art ? measure(c.net, c.edges, tab, art) : { near: [], cost: [] };
+  const cut = { ...base, verts: c.net.verts.flat(), cells: c.net.cells, edges: c.edges.map((e) => [e.a, e.b, e.t, e.shift, e.bend, e.dir]), ...m };
+  return { id: digest([cut.verts, cut.edges.flat()]), ...cut };
+};
+
+/** 数の並びから作る、見分けるための短い印 */
+export const digest = (lists: number[][]): string => {
+  let a = 0x811c9dc5, b = 0x1b873593;
+  const buf = new Float64Array(1), bits = new Uint32Array(buf.buffer);
+  for (const l of lists) {
+    a = Math.imul(a ^ l.length, 0x01000193);
+    for (const v of l) { buf[0] = v; a = Math.imul(a ^ bits[0], 0x01000193) ^ (a >>> 15); b = Math.imul(b ^ bits[1] ^ a, 0x5bd1e995) ^ (b >>> 13); }
+  }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+};
+
+/**
+ * 覚えておいた分割線を、いまの板に合わせて引き直す。
+ * 絵の置き場所が同じなら、まったく同じ線になる。大きさや余白、絵が変わったときは、絵といっしょに動かし、悪くなった所だけを直す。
+ * 形が変わりすぎて合わせられないときは null
+ */
+export const reuseCells = (cut: SavedCut, w: number, h: number, board: Ring[], o: { layout: CutLayout; tab: TabStyle; tabSize: number; count: number; jitter: number; dodge: boolean }, at: ArtSpot, art: (() => ArtLines) | null): Cells | null => {
+  const k = at.scale / cut.scale, cell = Math.sqrt(Math.abs(sampleArea(w, h, board)) / o.count), eps = 1e-3;
+  const verts: [number, number][] = [];
+  for (let i = 0; i < cut.verts.length; i += 2) {
+    const x = cut.verts[i], y = cut.verts[i + 1];
+    // 板のふちの角はふちに残し、中の角は絵についていく
+    const u = x < eps ? 0 : x > cut.w - eps ? w : at.ox + (x - cut.ox) * k, v = y < eps ? 0 : y > cut.h - eps ? h : at.oy + (y - cut.oy) * k;
+    if (art && Math.hypot(u - (x * w) / cut.w, v - (y * h) / cut.h) > cell * 0.25) return null;
+    verts.push([u, v]);
+  }
+  const net: Net = { verts, cells: cut.cells };
+  const edges = cut.edges.map(([a, b, t, shift, bend, dir]): Edge => ({ a, b, t, shift, bend, dir }));
+  if (!art) return { cells: weave(net, edges, w, h, board, cell, o, cut.gap).cells(), net, edges };
+
+  // 小さくすると、同じ線でも途切れやすくなるので、きびしく見る
+  const lines = o.dodge ? art() : undefined, slack = k < 0.99 ? 0.3 : 1;
+  if (lines) {
+    const bad = new Set(verts.flatMap(([x, y], i) => (lines.around(x, y) > (cut.near[i] ?? 0) + slack * 0.12 ? [i] : [])));
+    if (bad.size && dodgeReach(o)) dodge(net, w, h, cell * dodgeReach(o), lines, bad);
+  }
+  const l = weave(net, edges, w, h, board, cell, o, cut.gap, lines);
+  edges.forEach((e, i) => {
+    const len = l.length(e.a, e.b);
+    if (!e.t) { if (k > 1.02) l.pick(e.a, e.b, 0, 0, 1); return; }
+    const now = l.curves.get(link(e.a, e.b))!.edge, { pts, knob } = l.draw(now), price = lines ? lines.along(pts) : 0;
+    if (len < (o.tab === 'wave' ? 3 : 5.5) || !l.fits(now, pts, knob, 0.05)) {
+      l.put({ ...now, t: 0 }, [...net.verts[e.a], ...net.verts[e.b]]);
+      l.pick(e.a, e.b, e.shift, e.bend, e.dir);
+    } else if (price > (cut.cost[i] ?? 0) * Math.max(1, k * k) + slack) l.pick(e.a, e.b, e.shift, e.bend, e.dir, price - 0.5);
   });
+  return { cells: l.cells(), net, edges: [...l.curves.values()].map((c) => c.edge) };
+};
+
+/** 決まっている線を、すべて引いた状態にする */
+const weave = (net: Net, edges: Edge[], w: number, h: number, board: Ring[], cell: number, o: { tab: TabStyle; tabSize: number; dodge: boolean }, gap: number, art?: ArtLines) => {
+  const l = loom(net, w, h, board, cell, { ...o, gap, careful: o.dodge, art });
+  for (const e of edges) {
+    // 小さくしたときも、首の太さは保つ
+    const t = e.t && o.tab !== 'wave' ? Math.max(e.t, l.width(l.length(e.a, e.b), 0, 0.2)) : e.t, q = { ...e, t };
+    l.put(q, l.draw(q).pts);
+  }
+  return l;
 };
 
 const SHIFTS = [0, 0.045, -0.045, 0.09, -0.09, 0.135, -0.135, 0.18, -0.18], BENDS = [0, 0.05, -0.05, 0.1, -0.1];
 
+/** 角を1つずつずらしてよい幅（ピースの大きさとの割合）。マス目の分け方では、不ぞろいさに合わせる */
+const dodgeReach = (o: { layout: CutLayout; jitter: number }) => 0.1 * (o.layout === 'grid' ? Math.min(1, o.jitter * 2) : 1);
+
+/** マス目の縦の線と横の線を、絵の線に沿わない所へ、まっすぐなまま少し（far まで）ずらす */
+const slide = (net: Net, w: number, h: number, far: number, art: ArtLines) => {
+  const cols = net.cells[0][3] - 1, n = net.verts.length / (cols + 1), at = (c: number, r: number) => net.verts[r * (cols + 1) + c];
+  for (const [axis, lines, posts] of [[0, cols, n - 1], [1, n - 1, cols]] as const) for (let i = 1; i < lines; i++) {
+    const row = Array.from({ length: posts + 1 }, (_, k) => (axis ? at(k, i) : at(i, k)));
+    let best = Infinity, by = 0;
+    for (let k = 0; k <= 20; k++) {
+      const d = far * (k % 2 ? 1 : -1) * Math.ceil(k / 2) / 10, moved = row.map((v): [number, number] => (axis ? [v[0], v[1] + d] : [v[0] + d, v[1]]));
+      let c = 0.02 * Math.abs(d) * row.length;
+      moved.forEach((v, j) => { if (v[0] > 0 && v[0] < w && v[1] > 0 && v[1] < h) c += 8 * art.around(v[0], v[1]); if (j) c += art.along([...moved[j - 1], ...v]); });
+      if (c < best) { best = c; by = d; }
+    }
+    for (const v of row) v[axis] += by;
+  }
+};
+
 /** ピースの角を、まわりの分割線が絵の線に沿わない所へ少し（far まで）ずらす */
-const dodge = (net: Net, w: number, h: number, far: number, art: ArtLines) => {
+const dodge = (net: Net, w: number, h: number, far: number, art: ArtLines, only?: Set<number>) => {
   const next = net.verts.map(() => new Set<number>()), eps = 1e-3, tries = 25;
   for (const c of net.cells) c.forEach((v, i) => { const n = c[(i + 1) % c.length]; next[v].add(n); next[n].add(v); });
   const home = net.verts.map(([x, y]) => [x, y]);
   for (let pass = 0; pass < 2; pass++) net.verts.forEach((v, i) => {
     const onX = v[0] < eps || v[0] > w - eps, onY = v[1] < eps || v[1] > h - eps;
-    if (onX && onY) return;
+    if ((onX && onY) || (only && !only.has(i))) return;
     let best = Infinity, to = v;
     for (let k = 0; k < tries; k++) {
       // ひまわりの種の並びで、まわりをまんべんなく試す
@@ -222,9 +353,12 @@ const squeezed = (p: Ring, q: Ring, limit: number) => {
   const np = p.length, nq = q.length, ends = [[0, 0], [0, nq - 2], [np - 2, 0], [np - 2, nq - 2]].filter(([i, j]) => Math.hypot(p[i] - q[j], p[i + 1] - q[j + 1]) < 1e-6);
   if (!ends.length) return false;
   const [i0] = ends[0], cx = p[i0], cy = p[i0 + 1], far = (limit * 2.5) ** 2;
+  const b = bounds([p]), close = (j: number) => Math.max(q[j - 2], q[j]) >= b[0] - limit && Math.min(q[j - 2], q[j]) <= b[2] + limit && Math.max(q[j - 1], q[j + 1]) >= b[1] - limit && Math.min(q[j - 1], q[j + 1]) <= b[3] + limit;
+  const js: number[] = [];
+  for (let j = 2; j < nq; j += 2) if (close(j)) js.push(j);
   for (let i = 0; i < np; i += 2) {
     if ((p[i] - cx) ** 2 + (p[i + 1] - cy) ** 2 < far) continue;
-    for (let j = 2; j < nq; j += 2) if (segDist2(p[i], p[i + 1], q[j - 2], q[j - 1], q[j], q[j + 1]) < limit * limit) return true;
+    for (const j of js) if (segDist2(p[i], p[i + 1], q[j - 2], q[j - 1], q[j], q[j + 1]) < limit * limit) return true;
   }
   return false;
 };
@@ -232,16 +366,21 @@ const squeezed = (p: Ring, q: Ring, limit: number) => {
 /** 線pが線qと交わらず、出っぱりの部分は十分に離れているか */
 const clear = (p: Ring, knob: [number, number], q: Ring, guard: number, near: boolean) => {
   const g2 = guard * guard, np = p.length / 2, nq = q.length / 2;
-  for (let i = 0; i < np; i++) if (i >= knob[0] && i <= knob[1]) {
-    for (let j = 1; j < nq; j++) {
+  // 出っぱりから離れた所は、細かく調べなくてよい
+  const [x0, y0, x1, y1] = knob[1] < knob[0] ? [1, 1, 0, 0] : bounds([p.slice(Math.max(0, 2 * knob[0] - 2), 2 * knob[1] + 2)]);
+  const far = (i: number, j: number) => Math.max(q[2 * i], q[2 * j]) < x0 - guard || Math.min(q[2 * i], q[2 * j]) > x1 + guard || Math.max(q[2 * i + 1], q[2 * j + 1]) < y0 - guard || Math.min(q[2 * i + 1], q[2 * j + 1]) > y1 + guard;
+  for (let j = 1; j < nq; j++) {
+    if (far(j - 1, j)) continue;
+    for (let i = knob[0]; i <= knob[1]; i++) {
       if (segDist2(p[2 * i], p[2 * i + 1], q[2 * j - 2], q[2 * j - 1], q[2 * j], q[2 * j + 1]) < g2) return false;
     }
   }
   // 相手の出っぱりとの距離も見る（相手の点から自分の線まで）
-  for (let j = 1; j < nq - 1; j++) for (let i = Math.max(1, knob[0]); i <= knob[1]; i++) {
+  for (let j = 1; j < nq - 1; j++) if (!far(j, j)) for (let i = Math.max(1, knob[0]); i <= knob[1]; i++) {
     if (segDist2(q[2 * j], q[2 * j + 1], p[2 * i - 2], p[2 * i - 1], p[2 * i], p[2 * i + 1]) < g2) return false;
   }
-  for (let i = 1; i < np; i++) for (let j = 1; j < nq; j++) {
+  const b = bounds([p]);
+  for (let j = 1; j < nq; j++) if (Math.max(q[2 * j - 2], q[2 * j]) >= b[0] && Math.min(q[2 * j - 2], q[2 * j]) <= b[2] && Math.max(q[2 * j - 1], q[2 * j + 1]) >= b[1] && Math.min(q[2 * j - 1], q[2 * j + 1]) <= b[3]) for (let i = 1; i < np; i++) {
     if (near && (i === 1 || i === np - 1) && (j === 1 || j === nq - 1)) continue;
     if (cross(p, i, q, j)) return false;
   }

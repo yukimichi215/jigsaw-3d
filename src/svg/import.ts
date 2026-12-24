@@ -18,6 +18,10 @@ const MAX_SHAPES = 6000;
 
 const hrefOf = (e: Element) => e.getAttribute('href') ?? e.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
 
+/** CSSの中で \72 のように番号で書かれた英字を、ふつうの字に戻す。外部への参照を見落とさないため */
+const plainCss = (t: string) => t.replace(/\\([0-9a-f]{1,6})\s?/gi, (m, h: string) => { const c = parseInt(h, 16); return (c > 64 && c < 91) || (c > 96 && c < 123) ? String.fromCharCode(c) : m; }).replace(/\\([g-z])/gi, '$1');
+const FAR = '別のファイルにある色や模様は読めないため、省きました。';
+
 /** プログラムや外部への参照を取り除く。絵が欠けるものは lose で知らせる */
 const sanitize = (root: Element, lose: (why: string) => void) => {
   // 描画ソフトが自分用に残した控え（requiredExtensions 付き）は、もともと表示されない
@@ -26,15 +30,25 @@ const sanitize = (root: Element, lose: (why: string) => void) => {
   }
   if ([...root.querySelectorAll('use')].some((e) => !(hrefOf(e) ?? '#').trim().startsWith('#'))) lose('別のファイルにある部品は読めないため、省きました。');
   root.querySelectorAll(DROP).forEach((e) => e.remove());
+  // 描画ソフトの控えや、ウェブページ用の部品は、もともとSVGの絵としては表示されない
+  root.querySelectorAll('*').forEach((e) => { if (e.namespaceURI !== NS) e.remove(); });
   for (const e of [root, ...root.querySelectorAll('*')]) {
     for (const a of [...e.attributes]) {
       const n = a.localName.toLowerCase();
       if (n.startsWith('on')) e.removeAttributeNode(a);
-      else if (n === 'href' && !a.value.trim().startsWith('#') && !(e.localName === 'image')) e.removeAttributeNode(a);
-      else if (/url\(\s*['"]?\s*(?!['"]?#)/i.test(a.value)) e.removeAttributeNode(a);
+      else if (n === 'href' && !a.value.trim().startsWith('#') && !(e.localName === 'image')) {
+        if (/gradient|pattern/i.test(e.localName)) lose(FAR);
+        e.removeAttributeNode(a);
+      } else if (/url\([\s'"]*(?![\s'"#])|image-set\(/i.test(plainCss(a.value))) { lose(FAR); e.removeAttributeNode(a); }
     }
     if (e.localName === 'style') {
-      e.textContent = (e.textContent ?? '').replace(/@import[^;]*;?/gi, '').replace(/url\(\s*['"]?\s*(?!#|data:(?:font|application)\/)[^)]*\)/gi, 'none').replace(/:root\b/g, 'svg[data-root]');
+      e.textContent = plainCss(e.textContent ?? '').replace(/@import[^;]*;?/gi, '')
+        .replace(/@font-face[^}]*\}|(?:url|image-set)\([\s'"]*(?![\s'"#]|data:(?:font|application)\/)[^)]*\)/gi, (m) => {
+          // 書体が別の場所にあるときは、文字の取り込みで、このパソコンの書体を使ったことを知らせる
+          if (/^@font-face/i.test(m)) return m.replace(/(?:url|image-set)\([\s'"]*(?![\s'"#]|data:(?:font|application)\/)[^)]*\)/gi, 'local("")');
+          lose(FAR);
+          return 'none';
+        }).replace(/:root\b/g, 'svg[data-root]');
     }
   }
   root.setAttribute('data-root', '');
@@ -47,12 +61,15 @@ const ref = (root: Element, v: string | null) => {
 
 /** use を、参照先の中身に置き換える */
 const expandUses = (root: Element) => {
+  let total = root.querySelectorAll('*').length;
   for (let depth = 0; depth < 8; depth++) {
     const uses = [...root.querySelectorAll('use')];
     if (!uses.length) return;
     for (const u of uses) {
       const src = ref(root, hrefOf(u));
-      if (!src || src.contains(u) || root.querySelectorAll('*').length > 60000) { u.remove(); continue; }
+      if (!src || src.contains(u)) { u.remove(); continue; }
+      total += src.querySelectorAll('*').length + 2;
+      if (total > 60000) throw new ImportError('同じ部品をくり返し使う回数が多すぎて、読めないSVGです。描画ソフトで絵を単純にしてから書き出してください。');
       const g = document.createElementNS(NS, 'g');
       for (const a of [...u.attributes]) if (!['x', 'y', 'width', 'height', 'href'].includes(a.localName)) g.setAttribute(a.name, a.value);
       const shift = document.createElementNS(NS, 'g');
@@ -123,8 +140,20 @@ const say = (m: Mat) => `matrix(${m.join(' ')})`;
 
 const toMat = (m: DOMMatrix | SVGMatrix | null): Mat => (m ? [m.a, m.b, m.c, m.d, m.e, m.f] : IDENT);
 
+/** 最初にある DOCTYPE の宣言だけを、make の結果に置き換える */
+const swapDoctype = (t: string, make: (d: string) => string): string => {
+  const from = t.search(/<!DOCTYPE/i);
+  if (from < 0) return t;
+  let to = t.indexOf('>', from);
+  const open = t.indexOf('[', from);
+  if (open >= 0 && open < to) { const shut = t.indexOf(']', open); to = shut < 0 ? -1 : t.indexOf('>', shut); }
+  if (to < 0) return t;
+  const d = t.slice(from, to + 1);
+  return t.slice(0, from) + (d.length < 20000 ? make(d) : '') + t.slice(to + 1);
+};
+
 export const importSvg = async (text: string): Promise<Imported> => {
-  const parsed = new DOMParser().parseFromString(text.replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?[^>]*>/i, (d) => {
+  const parsed = new DOMParser().parseFromString(swapDoctype(text, (d) => {
     // Illustratorの書き出しに含まれる名前空間の短縮表記だけは生かす
     return /<!ENTITY\s+\w+\s+"https?:\/\/[^"<&]*"/.test(d) && !/SYSTEM|&/.test(d.replace(/^<!DOCTYPE[^[]*/, '')) ? d.replace(/PUBLIC\s+"[^"]*"\s+"[^"]*"|SYSTEM\s+"[^"]*"/, '') : '';
   }), 'image/svg+xml');
@@ -273,7 +302,14 @@ export const importSvg = async (text: string): Promise<Imported> => {
       copy.append(r);
       return { rings: (await trace(copy, frame!, frame!, '')).rings, rule: 'evenodd' };
     };
+    const cutting = new Set<Element>();
     const clipOf = async (c: Element, user: Mat, target: Element): Promise<Clip[]> => {
+      // 切り抜きどうしが輪になって参照し合うときは、終わらないので切り抜かない
+      if (cutting.has(c)) return [];
+      cutting.add(c);
+      try { return await clipIn(c, user, target); } finally { cutting.delete(c); }
+    };
+    const clipIn = async (c: Element, user: Mat, target: Element): Promise<Clip[]> => {
       const kids = [...c.querySelectorAll('*')];
       if (kids.some((e) => e.localName === 'text' || getComputedStyle(e).clipPath !== 'none')) return [await cutout(c, 'clip-path', user, target)];
       let m = user;
@@ -320,7 +356,8 @@ export const importSvg = async (text: string): Promise<Imported> => {
         cuts.push({ at: q.at, c: q.c });
       }
       const own = (k: string) => chain.find((e) => e.hasAttribute(k)), linear = chain[0].localName === 'linearGradient';
-      if (!cuts.length || (own('spreadMethod')?.getAttribute('spreadMethod') ?? 'pad') !== 'pad' || chain.some((e) => e.localName !== chain[0].localName)) return null;
+      const spread = own('spreadMethod')?.getAttribute('spreadMethod');
+      if (!cuts.length || chain.some((e) => e.localName !== chain[0].localName)) return null;
       const rel = own('gradientUnits')?.getAttribute('gradientUnits') !== 'userSpaceOnUse', b = bbox(target);
       const len = (k: string, none: number) => {
         const e = own(k) as unknown as Record<string, SVGAnimatedLength> | undefined, q = e?.[k].baseVal;
@@ -331,8 +368,8 @@ export const importSvg = async (text: string): Promise<Imported> => {
       const g = mul(rel ? mul(m, [b[2], 0, 0, b[3], b[0], b[1]]) : m, turn), back = invert(g);
       if (!back) return null;
       const f = bounds(rings), far = applyMat(back, box(f[0] - 1, f[1] - 1, f[2] - f[0] + 2, f[3] - f[1] + 2));
-      // 位置 from から at までの範囲
-      let area: (from: number, at: number) => Ring[];
+      // 位置 from から at までの範囲。絵がある所は、start から end まで
+      let area: (from: number, at: number) => Ring[], start = 0, end = 0;
       if (linear) {
         const x = len('x1', 0), y = len('y1', 0), dx = len('x2', 1) - x, dy = len('y2', 0) - y, d = dx * dx + dy * dy;
         if (!(d > 1e-12)) return null;
@@ -340,17 +377,29 @@ export const importSvg = async (text: string): Promise<Imported> => {
         const t: number[] = [], u: number[] = [];
         for (let i = 0; i < far.length; i += 2) { const p = far[i] - x, q = far[i + 1] - y; t.push((p * dx + q * dy) / d); u.push((q * dx - p * dy) / d); }
         const t0 = Math.min(...t), t1 = Math.max(...t), u0 = Math.min(...u), u1 = Math.max(...u), spot = (p: number, q: number) => [x + p * dx - q * dy, y + p * dy + q * dx];
+        [start, end] = [t0, t1];
         area = (from, at) => { const p = Math.max(from, t0), q = Math.min(at, t1); return q > p ? [[...spot(p, u0), ...spot(q, u0), ...spot(q, u1), ...spot(p, u1)]] : []; };
       } else {
         const x = len('cx', 0.5), y = len('cy', 0.5), rad = len('r', 0.5);
         if (!(rad > 0) || own('fr') || (own('fx') && Math.abs(len('fx', 0.5) - x) > rad * 0.002) || (own('fy') && Math.abs(len('fy', 0.5) - y) > rad * 0.002)) return null;
         let edge = 0;
         for (let i = 0; i < far.length; i += 2) edge = Math.max(edge, Math.hypot(far[i] - x, far[i + 1] - y) / rad);
+        end = edge;
         area = (from, at) => { const q = Math.min(at, edge * 1.01); return q > Math.max(from, 0) ? [q, from].filter((v) => v > 0).map((v) => ellipseRing(x, y, rad * v, rad * v, 240)) : []; };
       }
       const hex = (c: number[]) => toHex(c.map(Math.round) as RGB);
       // すき間ができないよう、少しだけ重ねて、手前の色を上に塗る
-      return [...cuts, { at: Infinity, c: stops.at(-1)!.c }].map((q, i) => ({ hex: hex(q.c), on: { rings: area(i ? cuts[i - 1].at - 0.01 : -Infinity, q.at).map((r) => applyMat(g, r)), rule: 'evenodd' as FillRule } }))
+      let list = [...cuts, { at: Infinity, c: stops.at(-1)!.c }];
+      if (spread === 'repeat' || spread === 'reflect') {
+        const turns = [Math.floor(start), Math.ceil(end)], one = [...cuts, { at: 1, c: stops.at(-1)!.c }];
+        if ((turns[1] - turns[0]) * one.length > 300) return null;
+        list = [];
+        for (let n = turns[0]; n < turns[1]; n++) {
+          if (spread === 'reflect' && n % 2) for (let i = one.length - 1; i >= 0; i--) list.push({ at: n + 1 - (i ? one[i - 1].at : 0), c: one[i].c });
+          else for (const q of one) list.push({ at: n + q.at, c: q.c });
+        }
+      }
+      return list.map((q, i) => ({ hex: hex(q.c), on: { rings: area(i ? list[i - 1].at - 0.01 : -Infinity, q.at).map((r) => applyMat(g, r)), rule: 'evenodd' as FillRule } }))
         .filter((q) => q.on.rings.length).reverse();
     };
     /** 色かグラデーションで塗る */
@@ -414,11 +463,13 @@ export const importSvg = async (text: string): Promise<Imported> => {
     };
 
     /** 模様で塗る。1枚分を読み取り、ずらしながら並べる。細かすぎるときは、平均した1色にする */
+    const laying = new Set<Element>();
     const tile = async (pat: Element, target: Element, m: Mat, on: Clip, a: number, clips: Clip[], crops: Ring[]): Promise<void> => {
       const chain: Element[] = [];
       for (let e: Element | null = pat; e && chain.length < 6 && !chain.includes(e); e = ref(root, hrefOf(e))) chain.push(e);
       const attr = (k: string) => chain.find((e) => e.hasAttribute(k)), body = chain.find((e) => e.children.length) as SVGPatternElement | undefined;
-      if (!body) return;
+      // 模様の中で同じ模様を使っているときは、くり返しが終わらないので塗らない
+      if (!body || laying.has(body)) return;
       const b = bbox(target), rel = attr('patternUnits')?.getAttribute('patternUnits') !== 'userSpaceOnUse';
       const len = (k: 'x' | 'y' | 'width' | 'height') => {
         const e = attr(k) as SVGPatternElement | undefined;
@@ -441,8 +492,9 @@ export const importSvg = async (text: string): Promise<Imported> => {
       g.setAttribute('transform', say(mul(mul(p, [1, 0, 0, 1, x, y]), inner)));
       shapes = [];
       root.append(g);
+      laying.add(body);
       const cell = applyMat(p, box(x, y, w, h));
-      try { await visit(g, [], [cell]); } finally { g.remove(); }
+      try { await visit(g, [], [cell]); } finally { g.remove(); laying.delete(body); }
       const one = shapes;
       shapes = keep;
       if (one.reduce((s, k) => s + k.rings.reduce((t, c) => t + c.length, 0), 0) * n > 600000 || n > 20000) {

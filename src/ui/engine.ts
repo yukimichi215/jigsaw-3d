@@ -1,4 +1,5 @@
-import type { BuildResult, Doc, ExportFile, ExportKind, Inspection, LayoutResult, Shape } from '../core/types.ts';
+import type { BuildResult, Doc, ExportFile, ExportKind, Inspection, LayoutResult, SavedCut, Shape } from '../core/types.ts';
+import { cutKey } from '../core/cut.ts';
 import type { Box } from '../core/geom.ts';
 
 /** 新しい依頼に置き換わったので、結果が不要になったことを表す */
@@ -6,6 +7,11 @@ export class Stale extends Error {}
 
 /** 利用者が中止した */
 export class Cancelled extends Error {}
+
+/** 決まった分け方を作業に付ける。もう付いていて使えるなら、force のときだけ入れかえる。表示を作り直さないよう、同じ入れ物に入れる */
+export const keepCut = (d: Doc, cut: SavedCut | undefined, force = false) => {
+  if (cut && cut.key === cutKey(d.settings) && (force || d.cut?.key !== cut.key)) d.cut = cut;
+};
 
 interface Job { op: string; args: unknown[]; key: string; ok: (v: never) => void; ng: (e: Error) => void }
 
@@ -40,7 +46,14 @@ class EngineClient {
         console.error(job.op, e.data.error);
         this.stop();
         job.ng(new Error(e.data.error));
-      } else job.ok(e.data.result);
+      } else {
+        if (job.op === 'layout') {
+          // 待っている計算にも、決まった分け方を使わせる。使わせないと、続けて設定を変えたときに切れ目が動く
+          const { cut } = e.data.result as LayoutResult;
+          for (const d of [job, ...this.queue].map((j) => j.args[0] as Doc)) if (d?.settings) keepCut(d, cut, d === job.args[0]);
+        }
+        job.ok(e.data.result);
+      }
       this.next();
     };
     w.onerror = (e) => {

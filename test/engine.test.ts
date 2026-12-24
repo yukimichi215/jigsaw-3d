@@ -295,6 +295,34 @@ test('分け方は、絵の線に沿わない。前に保存した作業ファ�
   assert.deepEqual(areas, [775, 810, 654, 633]);
 });
 
+test('すき間やノズルの太さを変えても、決めた切れ目は動かない', () => {
+  for (const set of [{}, { layout: 'random', tab: 'angular', count: 40 }, { board: 'heart', dodge: false }, { board: 'silhouette', jitter: 0 }] as Partial<Settings>[]) {
+    const d = doc(set), first = engine.layout(d);
+    // 保存して開き直しても同じ
+    d.cut = JSON.parse(JSON.stringify(first.cut));
+    assert.deepEqual(engine.layout({ ...d, shapes: [...d.shapes] }).pieces, first.pieces);
+    // 同じ分割線から、すき間の分だけ引っ込む。どの点も、もとのピースの線から、すき間の差の半分より離れない（とがった角はのぞく）
+    for (const change of [{ gap: 0.3 }, { gap: 0.1 }, { nozzle: 0.6 }, { thicken: false }, { layer: 0.1, base: 2, numbers: true }] as Partial<Settings>[]) {
+      const next = engine.layout({ ...d, settings: { ...d.settings, ...change } });
+      assert.equal(next.cut!.id, first.cut!.id, JSON.stringify(change));
+      assert.equal(next.pieces.length, first.pieces.length);
+      const far = next.pieces.flatMap((p, i) => p[0].flatMap((x, k) => (k % 2 ? [] : [ringsDist(first.pieces[i], x, p[0][k + 1])]))).sort((a, b) => a - b);
+      assert.ok(far[Math.floor(far.length * 0.99)] < 0.09, `${JSON.stringify(change)} ${far.at(-1)}`);
+    }
+    // 大きさを少し変えても、決め直さない。元に戻せば、まったく同じ形に戻る
+    const bigger = engine.layout({ ...d, settings: { ...d.settings, width: d.settings.width + 3, height: d.settings.height + 2 } });
+    assert.equal(bigger.cut!.id, first.cut!.id);
+    assert.deepEqual(engine.layout(d).pieces, first.pieces);
+    // 個数や番号を変えたら、決め直す
+    assert.notEqual(engine.layout({ ...d, settings: { ...d.settings, seed: 9 } }).cut!.id, first.cut!.id);
+  }
+});
+
+test('不ぞろいさが0のマス目では、角がまっすぐに並ぶ', () => {
+  const v = engine.layout(doc({ jitter: 0 })).cut!.verts, xs = new Set(v.filter((_, i) => !(i % 2)).map((x) => x.toFixed(6))), ys = new Set(v.filter((_, i) => i % 2).map((y) => y.toFixed(6)));
+  assert.equal(xs.size * ys.size, v.length / 2);
+});
+
 test('自動の高さは、どの色も2層以上の差がつく', () => {
   const colors = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, hex: `#${i}${i}4080`, height: 0 }));
   for (const layer of [0.12, 0.2, 0.28]) {

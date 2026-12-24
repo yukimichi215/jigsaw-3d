@@ -67,6 +67,29 @@ export interface Settings {
   bedD: number;
 }
 
+/** 決めた分け方。設定を少し変えても切れ目が動かないように、作業といっしょに覚えておく。長さはmm */
+export interface SavedCut {
+  /** 中身から作る印 */
+  id: string;
+  /** 分け方を決めたときの、個数や形などの設定。違う設定では使わない */
+  key: string;
+  /** 絵の形の印 */
+  art: string;
+  /** そのときの、絵の置き場所と板の大きさ */
+  scale: number; ox: number; oy: number; w: number; h: number;
+  gap: number;
+  /** 折れやすいピースの数 */
+  weak: number;
+  /** 角の位置（x, y の繰り返し） */
+  verts: number[];
+  /** ピースごとの、角の番号 */
+  cells: number[][];
+  /** 分割線ごとの [角, 角, 出っぱりの幅, 位置, 曲がり方, 向き] */
+  edges: number[][];
+  /** 角と分割線のそばに、絵の線がどれだけあったか */
+  near: number[]; cost: number[];
+}
+
 export interface Doc {
   name: string;
   artW: number;
@@ -74,6 +97,8 @@ export interface Doc {
   shapes: Shape[];
   colors: Color[];
   settings: Settings;
+  /** 計算が終わったあとに付く */
+  cut?: SavedCut;
   /** 取り込んだ絵で、元の絵との見くらべが必要なわけ。見くらべが済んだら消す */
   doubt?: Doubt;
   /** SVGの取り込みで、置き換えたり省いたりしたことの説明。doubt が swap のときに見せる */
@@ -95,6 +120,8 @@ export interface LayoutResult {
   oy: number;
   width: number;
   height: number;
+  /** 使った分け方。作業に覚えておく。計算が届く前の仮の置き場所にはない */
+  cut?: SavedCut;
 }
 
 export interface Part {

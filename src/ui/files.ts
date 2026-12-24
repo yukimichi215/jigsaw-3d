@@ -1,6 +1,7 @@
 import { autoHeights } from '../core/color.ts';
+import { cutKey, digest } from '../core/cut.ts';
 import { bounds } from '../core/geom.ts';
-import { DEFAULTS, type Color, type Doc, type Settings, type Shape } from '../core/types.ts';
+import { DEFAULTS, type Color, type Doc, type SavedCut, type Settings, type Shape } from '../core/types.ts';
 import { importSvg, ImportError, type Imported } from '../svg/import.ts';
 import { importPhoto } from '../svg/photo.ts';
 import { hush, toast } from './dom.ts';
@@ -141,10 +142,11 @@ export const parseProject = (text: string): Doc => {
     return Math.min(b, Math.max(a, v));
   };
   const hex = (v: unknown) => { if (typeof v !== 'string' || !/^#[0-9a-f]{6}$/i.test(v)) throw fail(); return v; };
+  if (d.colors.some((c) => !c || typeof c !== 'object')) throw fail();
   const colors = d.colors.map((c) => ({ id: num(c.id, 1, 1e9), hex: hex(c.hex), height: num(c.height, -5, 20) }));
   const ids = new Set(colors.map((c) => c.id));
   const shapes = d.shapes.map((s): Shape => {
-    if (!Array.isArray(s.rings) || !s.rings.every((r) => Array.isArray(r) && r.length % 2 === 0 && r.every(Number.isFinite))) throw fail();
+    if (!s || typeof s !== 'object' || !Array.isArray(s.rings) || !s.rings.every((r) => Array.isArray(r) && r.length % 2 === 0 && r.every((v) => Number.isFinite(v) && Math.abs(v) < 1e7))) throw fail();
     if (s.color !== null && !ids.has(s.color)) throw fail();
     const t = s.text;
     const text = t && typeof t.value === 'string' && typeof t.font === 'string' && Array.isArray(t.mat) && t.mat.length === 6 && t.mat.every(Number.isFinite)
@@ -165,9 +167,23 @@ export const parseProject = (text: string): Doc => {
     else st[k] = v;
   }
   if (!(d.settings as Partial<Settings> | undefined)?.ratio) st.ratio = (st.width as number) / (st.height as number);
+  const cut = parseCut(d.cut, st as unknown as Settings);
   const doubt = (['differs', 'thin', 'small', 'rough', 'swap'] as const).find((q) => q === d.doubt), source = typeof d.source === 'string' && d.source.length < 3e6 && SOURCE.test(d.source) ? d.source : null;
   const told = (Array.isArray(d.told) ? d.told : []).filter((t): t is string => typeof t === 'string').slice(0, 12).map((t) => t.slice(0, 200));
-  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings, ...(doubt ? { doubt } : {}), ...(told.length ? { told } : {}), ...(source ? { source } : {}) };
+  return { name: String(d.name ?? 'パズル').slice(0, 80), artW: num(d.artW, 1, 1e6), artH: num(d.artH, 1, 1e6), shapes, colors, settings: st as unknown as Settings, ...(cut ? { cut } : {}), ...(doubt ? { doubt } : {}), ...(told.length ? { told } : {}), ...(source ? { source } : {}) };
+};
+
+/** 覚えてあった分け方を読む。少しでもおかしければ使わず、分け方を決め直す */
+const parseCut = (c: Partial<SavedCut> | undefined, s: Settings): SavedCut | null => {
+  if (!c || typeof c !== 'object' || c.key !== cutKey(s) || typeof c.art !== 'string') return null;
+  const nums = (v: unknown, max: number): v is number[] => Array.isArray(v) && v.length <= max && v.every((n) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 1e6);
+  const { scale, ox, oy, w, h, gap, weak, verts, cells, edges, near, cost } = c;
+  if (!nums([scale, ox, oy, w, h, gap, weak], 7) || !(scale! > 0 && w! > 0 && h! > 0) || !nums(verts, 8000) || verts.length % 2) return null;
+  const at = (v: number) => Number.isInteger(v) && v >= 0 && v < verts.length / 2;
+  if (!Array.isArray(cells) || !cells.length || cells.length > 2000 || !cells.every((q) => nums(q, 200) && q.length > 2 && q.every(at))) return null;
+  if (!Array.isArray(edges) || edges.length > 8000 || !edges.every((q) => nums(q, 6) && q.length === 6 && at(q[0]) && at(q[1]) && q[2] >= 0 && q[2] < 1 && Math.abs(q[3]) < 0.5 && Math.abs(q[4]) < 0.5 && Math.abs(q[5]) === 1)) return null;
+  if (!nums(near, 4000) || !nums(cost, 8000)) return null;
+  return { id: digest([verts, edges.flat()]), key: c.key, art: c.art.slice(0, 40), scale: scale!, ox: ox!, oy: oy!, w: w!, h: h!, gap: gap!, weak: weak!, verts, cells, edges, near, cost };
 };
 
 /** 設定できる範囲 */
@@ -184,10 +200,22 @@ export const openProject = (text: string) => {
   announce(d.name, prev);
 };
 
+/** 縮めてあるSVGを広げる。小さなファイルがとても大きく広がるときは、途中でやめる */
+const unzip = async (f: File): Promise<string> => {
+  const r = f.stream().pipeThrough(new DecompressionStream('gzip')).getReader(), d = new TextDecoder();
+  let out = '', size = 0;
+  for (;;) {
+    const { done, value } = await r.read();
+    if (done) return out + d.decode();
+    if ((size += value.length) > 50e6) { void r.cancel(); throw new ImportError('ファイルが大きすぎます（広げたときに50MBまで）。絵を単純にしてから書き出してください。'); }
+    out += d.decode(value, { stream: true });
+  }
+};
+
 export const openFile = async (f: File) => {
   if (f.size > 20e6) throw new ImportError('ファイルが大きすぎます（20MBまで）。絵を単純にしてから書き出してください。');
   let text: string;
-  if (/\.svgz$/i.test(f.name)) text = await new Response(f.stream().pipeThrough(new DecompressionStream('gzip'))).text().catch(() => { throw new ImportError('このSVGZファイルは壊れているようです。'); });
+  if (/\.svgz$/i.test(f.name)) text = await unzip(f).catch((e) => { if (e instanceof ImportError) throw e; throw new ImportError('このSVGZファイルは壊れているようです。'); });
   else if (/\.(png|jpe?g|gif|webp|bmp|avif|heic)$/i.test(f.name) || f.type.startsWith('image/') && f.type !== 'image/svg+xml') {
     const art = await importPhoto(f);
     await openArt(art, f.name.replace(/\.[^.]+$/, ''), await keepsake(f));
