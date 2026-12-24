@@ -422,7 +422,13 @@ export class Engine {
           if (e > 0.004) adding.push(this.and(this.grow(line, e), bands[i]));
         }
       }
-      const add = this.and(this.grow(this.simple(this.grow(this.union(adding), 0.12), 0.01), -0.12), all);
+      let add = this.and(this.grow(this.simple(this.grow(this.union(adding), 0.12), 0.01), -0.12), all);
+      if (add.isEmpty()) continue;
+      // 広げたために、となりの線との間がつぶれるなら、そこは広げない
+      const close = (q: CS) => this.grow(this.simple(this.grow(q, least * 0.6), 0.01), -least * 0.6);
+      const local = this.and(part, this.grow(zone, 1)), whole = this.add(local, this.union(adding));
+      const tight = this.grow(this.simple(this.grow(this.sub(close(whole), this.add(whole, close(local))), -0.02, 'Miter'), 0.004), 0.02, 'Miter');
+      if (!tight.isEmpty()) add = this.grow(this.simple(this.grow(this.sub(add, this.grow(tight, least)), -0.02, 'Miter'), 0.004), 0.02, 'Miter');
       if (!add.isEmpty()) adds.set(id, add);
     }
     for (const [id, more] of adds) {

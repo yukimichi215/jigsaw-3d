@@ -22,7 +22,7 @@ const undo = menuBtn('undo', '元に戻す（Ctrl+Z）', () => store.undo());
 const redo = menuBtn('redo', 'やり直す（Ctrl+Y）', () => store.redo());
 // 開く、保存する、は言葉で選べるように、1つのボタンにまとめる
 const item = (name: string, label: string, run: () => void) => h('button', { type: 'button', onclick: () => { fileMenu(false); run(); } }, icon(name), label);
-const look = item('copy', '元の画像と見くらべる', compare);
+const look = item('copy', '元の絵と見くらべる', compare);
 const save = item('save', '作業ファイルを保存', saveProject);
 const list = h('div', { class: 'file-list', hidden: true }, item('folder', '絵や作業ファイルを開く', pickFile), save, look);
 const fileBtn = h('button', { type: 'button', class: 'file-btn', 'aria-expanded': 'false', onclick: () => fileMenu(!!list.hidden) }, 'ファイル');

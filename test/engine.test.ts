@@ -260,6 +260,27 @@ test('0.1mmほどの細いすき間が、となりの色で埋まらない', () 
   }
 });
 
+test('分割線がまっすぐな線のそばを通っても、線のふちに段ができない', () => {
+  // マス目の線。描いた線から、できあがりの線がどれだけはみ出すかを調べる
+  const e = engine as unknown as { getPlan(d: Doc): { layout: { scale: number; ox: number; oy: number; height: number } }; getCuts(d: Doc, plan: unknown): { parts: { color: number; slabs: { loops: Ring[] }[] }[] }[] };
+  for (const [mm, limit] of [[0.7, 0.13], [0.45, 0.2]]) for (const seed of [1, 2, 3]) {
+    const g = (mm * 1000) / 140, shapes: Shape[] = [{ id: 1, color: 1, rule: 'nonzero', rings: [[0, 0, 1000, 0, 1000, 750, 0, 750]] }];
+    const at = [...Array(9).keys()].map((i) => 100 * (i + 1)), rows = [...Array(6).keys()].map((i) => 107 * (i + 1));
+    for (const x of at) shapes.push({ id: shapes.length + 1, color: 3, rule: 'nonzero', rings: [[x - g / 2, 0, x + g / 2, 0, x + g / 2, 750, x - g / 2, 750]] });
+    for (const y of rows) shapes.push({ id: shapes.length + 1, color: 3, rule: 'nonzero', rings: [[0, y - g / 2, 1000, y - g / 2, 1000, y + g / 2, 0, y + g / 2]] });
+    const d = { ...doc(), artW: 1000, artH: 750, shapes: engine.normalize(shapes, [0, 0, 1000, 750]) };
+    const set: Doc = { ...d, settings: { ...d.settings, width: 150, height: 115, seed, count: 30 } }, plan = e.getPlan(set), { scale, ox, oy, height } = plan.layout;
+    let most = 0;
+    for (const c of e.getCuts(set, plan)) for (const p of c.parts) if (p.color === 3) for (const r of p.slabs[0].loops) for (let i = 0; i < r.length; i += 2) {
+      const x = r[i], y = height - r[i + 1], u = at.map((v) => Math.abs(v * scale + ox - x) - mm / 2), v = rows.map((v) => Math.abs(v * scale + oy - y) - mm / 2);
+      // 線の交わる角は、丸みがつくので調べない
+      if (Math.min(...u) < 0.6 && Math.min(...v) < 0.6) continue;
+      most = Math.max(most, Math.min(...u, ...v));
+    }
+    assert.ok(most < limit, `${mm}mmの線（分け方${seed}）が${most.toFixed(2)}mmはみ出す`);
+  }
+});
+
 test('自動の高さは、どの色も2層以上の差がつく', () => {
   const colors = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, hex: `#${i}${i}4080`, height: 0 }));
   for (const layer of [0.12, 0.2, 0.28]) {

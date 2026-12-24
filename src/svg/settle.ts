@@ -628,3 +628,32 @@ export const hairlines = (found: Int8Array, w: number, h: number): boolean => {
   }
   return sum > 400;
 };
+
+/**
+ * 細い線が、よく似た別の色（背景の薄緑など）に置き換わっていないか。
+ * 線の画素は両わきの色とまじって薄く写るので、まじり方で説明できる分を除き、残った色のずれだけを見る。
+ */
+export const tinted = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, colors: RGB[]): boolean => {
+  const c = colors.length, sums = new Float64Array(c * c * 4);
+  for (const [step, len, lines] of [[1, w, h], [w, h, w]] as const) for (let q = 0; q < lines; q++) {
+    const o = step === 1 ? q * w : q;
+    for (let a = 0, b = 0; a < len; a = b) {
+      const l = label[o + a * step];
+      while (b < len && label[o + b * step] === l) b++;
+      if (l < 0 || !a || b >= len || b - a > 6 || label[o + (a - 1) * step] !== label[o + b * step] || label[o + b * step] < 0) continue;
+      const i = 4 * (o + ((a + b) >> 1) * step), t = 4 * (l * c + label[o + b * step]);
+      for (let v = 0; v < 3; v++) sums[t + v] += rgb[i + v];
+      sums[t + 3]++;
+    }
+  }
+  for (let l = 0; l < c; l++) for (let s = 0; s < c; s++) {
+    const t = 4 * (l * c + s), n = sums[t + 3];
+    if (n < Math.max(w, h)) continue;
+    const d = colors[l].map((v, i) => v - colors[s][i]), m = d.map((_, i) => sums[t + i] / n - colors[s][i]);
+    const u = d.reduce((e, v, i) => e + v * m[i], 0) / (d.reduce((e, v) => e + v * v, 0) || 1);
+    if (Math.hypot(...d.map((v, i) => m[i] - u * v)) > TINT) return true;
+  }
+  return false;
+};
+/** 線の色が変わったとみなす、色のずれ（0〜441） */
+const TINT = 14;

@@ -198,14 +198,36 @@ const jobs = {
     await show('極細', 1000, 1.8, 0.4, sets[2], 'jpeg', 0.7);
     assert.match(await p.textContent('.notes'), /細い線|違って見える/);
     await p.click('#steps button:nth-child(4)');
-    await p.waitForSelector('.check-row >> text=元の画像と見くらべる', { timeout: 60000 });
+    await p.waitForSelector('.check-row >> text=元の絵と見くらべる', { timeout: 60000 });
     assert.doesNotMatch(await p.textContent('.verdict'), /このまま印刷できます/);
     await p.screenshot({ path: `${OUT}/hairline.png` });
-    await p.click('.check-row >> text=元の画像と見くらべる');
+    await p.click('.check-row >> text=元の絵と見くらべる');
     await p.hover('.compare .pic');
     await p.screenshot({ path: `${OUT}/compare.png` });
     await p.click('text=見くらべて確かめた');
     await p.waitForFunction(() => !document.querySelector('.compare') && !document.querySelector('.check-row')?.textContent.includes('見くらべ'), null, { timeout: 60000 });
+  },
+  async SVGの文字と矢印() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    const show = async (name, inner) => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><rect width="1000" height="1000" fill="#ffffff"/>${inner}</svg>`;
+      await p.setInputFiles('#file', { name: `${name}.svg`, mimeType: 'image/svg+xml', buffer: Buffer.from(svg) });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 60000 });
+      await idle(p);
+      return p.locator('.canvas2d [data-id]').evaluateAll((l) => [...new Set(l.map((e) => e.getAttribute('fill')))].sort());
+    };
+    const verdict = async () => { await step(p, 4); await p.waitForSelector('.verdict', { timeout: 60000 }); await idle(p); return p.textContent('.verdict'); };
+    const text = 'font-family="sans-serif" font-weight="700" font-size="300" x="100" y="600"';
+    assert.deepEqual(await show('ふち取り', `<text ${text} fill="#ffd23c" stroke="#1d2f6f" stroke-width="24">ABC</text>`), ['#1d2f6f', '#ffd23c', '#ffffff']);
+    assert.match(await verdict(), /このまま印刷できます/);
+    assert.deepEqual(await show('ふちだけ', `<text ${text} fill="none" stroke="#1d2f6f" stroke-width="16">ABC</text>`), ['#1d2f6f', '#ffffff']);
+    assert.deepEqual(await show('文字ごとの色', `<text ${text}><tspan fill="#e03a3a">A</tspan><tspan fill="#2f8f63">B</tspan>C</text>`), ['#000000', '#2f8f63', '#e03a3a', '#ffffff']);
+    assert.deepEqual(await show('矢印', '<defs><marker id="m" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#e6352b"/></marker></defs><path d="M150 500H800" stroke="#222222" stroke-width="20" marker-end="url(#m)"/>'), ['#222222', '#e6352b', '#ffffff']);
+    // 再現できない物は、開いたときと「確認と保存」の両方で知らせる
+    await show('影', '<filter id="f"><feDropShadow dx="20" dy="20" stdDeviation="8"/></filter><rect x="200" y="200" width="500" height="500" fill="#e03a3a" filter="url(#f)"/>');
+    assert.match(await p.textContent('.notes'), /影/);
+    assert.doesNotMatch(await verdict(), /このまま印刷できます/);
+    assert.match(await p.textContent('.check-row.warn'), /影/);
   },
   async 少しだけ色の入った線画() {
     const p = await open({ viewport: { width: 1280, height: 800 } });
@@ -265,7 +287,7 @@ const jobs = {
     // 知らせを閉じたあとでも、「ファイル」から見くらべられる
     await p.click('.notes >> text=閉じる');
     await p.click('.file-btn');
-    await p.click('.file-list >> text=元の画像と見くらべる');
+    await p.click('.file-list >> text=元の絵と見くらべる');
     await p.waitForSelector('.compare .pic');
   },
   async 交わる灰色の線() {
