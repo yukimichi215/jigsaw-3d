@@ -75,7 +75,9 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: bool
   }
   const rims = borders(rgb, w, h, on, jpeg);
   const out: Stroke[] = [], seen: { hex: RGB; width: number; bg: RGB }[] = [], at = (list: number[], q: number) => list[Math.min(list.length - 1, Math.floor(list.length * q))];
-  for (let s = 0; s < n; s++) {
+  const queue: number[] = [];
+  for (let next = 0; next < n || queue.length;) {
+    const s = queue.pop() ?? next++;
     if (!on[s]) continue;
     const list = [s], sum = [0, 0, 0];
     on[s] = 0;
@@ -98,6 +100,14 @@ export const strokes = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: bool
     if ((width * 150) / Math.max(w, h) < 0.37) hair += Math.hypot(x1 - x0, y1 - y0);
     const pick = byForce.slice(Math.floor(list.length * 0.6), Math.max(1, Math.ceil(list.length * 0.92)));
     const hex = [0, 1, 2].map((c) => pick.reduce((t, i) => t + rgb[4 * i + c], 0) / pick.length) as RGB;
+    // 濃さのちがう2本の線は、交点でつながって見える。色のはっきりちがう画素は、別の線として調べ直す
+    const other = list.filter((i) => gap(rgb, 4 * i, hex, 0) > 60 && force[i] > Math.hypot(...hex.map((v, c) => v - side[3 * i + c])));
+    if (other.length > LONG && other.length < list.length * 0.5) {
+      for (const i of other) { on[i] = 1; queue.push(i); }
+      const drop = new Set(other), keep = list.filter((i) => !drop.has(i));
+      list.length = 0;
+      for (const i of keep) list.push(i);
+    }
     const bg = [0, 1, 2].map((c) => at(list.map((i) => side[3 * i + c]).sort((a, b) => a - b), 0.5)) as RGB;
     seen.push({ hex, width, bg });
     if (width < SLIM || force[at(byForce, 0.25)] < force[at(byForce, 0.8)] * EVEN) continue;
@@ -142,9 +152,19 @@ const borders = (rgb: Uint8ClampedArray, w: number, h: number, taken: Uint8Array
     for (let s = 1; s * unit <= R; s++) if (gap(rgb, 4 * i, rgb, 4 * (i + s * g)) > STEP && gap(rgb, 4 * (i + s * g), rgb, 4 * (i + (s + 1) * g)) < (jpeg ? 14 : 6)) return s;
     return 0;
   };
-  // JPEGの色みは境目でにじみ、線がなくても、2つの色の間にない色が生まれる。次のどちらかの所だけを線とみる。
+  // JPEGの色みは境目でにじみ、線がなくても、2つの色の間にない色が生まれる。次のどれかの所だけを線とみる。
   // 明るさが両側の間にないか、色みが両側の混ざりで説明できない所
   const clear = (o: RGB, a: RGB, b: RGB) => (light(o) - light(a)) * (light(o) - light(b)) >= 12 * 12 || aside(hue(o), hue(a), hue(b)) >= HUE;
+  // 両側の間の明るさが、線を横切って2画素続く所。線がなければ、間の明るさは境目の1画素にしか出ない
+  const shelf = (i: number, d: number, a: RGB, b: RGB) => {
+    const o = light(at(i)), far = (v: number) => Math.min(Math.abs(v - light(a)), Math.abs(v - light(b))) > 22;
+    return far(o) && [d, -d].some((g) => { const v = light(at(i + g)); return far(v) && Math.abs(v - o) < 12; });
+  };
+  // 両側の混ざりに見える色でも、線を横切って同じ色が2画素続けば線。境目のにじみなら、となりの画素とは色が変わる
+  const level = (i: number, d: number, a: RGB, b: RGB) => {
+    const o = at(i), far = (c: RGB) => Math.min(apart(c, a), apart(c, b)) > (jpeg ? 60 : 40);
+    return far(o) && [d, -d].some((g) => { const c = at(i + g); return apart(c, o) < (jpeg ? 14 : 8) && far(c); });
+  };
   // 明るさは b に変わったのに、色みがまだ a に近い所。線がなければ、2つは同じ所で変わる
   const lags = (i: number, d: number, a: RGB, b: RGB) => {
     const o = at(i), c = at(i + d), p = hue(a), q = hue(b), v = p.map((e, m) => e - q[m]), l = v[0] ** 2 + v[1] ** 2 + v[2] ** 2;
@@ -163,8 +183,8 @@ const borders = (rgb: Uint8ClampedArray, w: number, h: number, taken: Uint8Array
       if (!q || (p + q) * unit > WIDE + 2) continue;
       const o = at(i), a = at(i - p * d), b = at(i + q * d);
       const far = aside(o, a, b);
-      if (apart(a, b) <= 24 || far < STEP) continue;
-      if (jpeg && !(clear(o, a, b) || lags(i, d, a, b) || lags(i, -d, b, a))) continue;
+      if (apart(a, b) <= 24 || (far < STEP && !level(i, d, a, b))) continue;
+      if (jpeg && far >= STEP && !(clear(o, a, b) || shelf(i, d, a, b) || lags(i, d, a, b) || lags(i, -d, b, a))) continue;
       let sum = 1, top = true;
       for (const [bg, len, g] of [[a, p, -d], [b, q, d]] as const) {
         const v = o.map((c, j) => c - bg[j]), l = v[0] ** 2 + v[1] ** 2 + v[2] ** 2;
@@ -202,10 +222,14 @@ const borders = (rgb: Uint8ClampedArray, w: number, h: number, taken: Uint8Array
     const width = list.map((i) => wide[i]).sort((a, b) => a - b)[list.length >> 1];
     if (width < SLIM || most < pick.length * 0.35) continue;
     const core = list.map((i) => ({ i, bg: [one[3 * i], one[3 * i + 1], one[3 * i + 2]] as RGB, over: [two[3 * i], two[3 * i + 1], two[3 * i + 2]] as RGB, way: WAYS[turn[i]] }));
+    if (jpeg && bled(hex, core[list.length >> 1])) continue;
     out.push({ hex, width, bg: core[list.length >> 1].bg, size: list.length, sure: false, core });
   }
   return out;
 };
+
+/** JPEGで、となりの塗りの色みだけがにじんだ帯か。明るさは片側の塗りのままで、色みが両側の間になる */
+const bled = (c: RGB, { bg, over }: Stroke['core'][number]) => !!over && [bg, over].some((s) => Math.abs(light(c) - light(s)) < 14) && aside(hue(c), hue(bg), hue(over)) < 14;
 
 /** 塗りの境目の線 q が、もっと濃い線 all のどれかが画素のすき間にまたがって、薄く太く写ったものか */
 const thinned = (q: Stroke, all: { hex: RGB; width: number }[]): boolean => all.some((d) => {

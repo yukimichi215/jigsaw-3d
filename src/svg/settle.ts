@@ -514,8 +514,11 @@ export const settle = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
   return { label, colors };
 };
 
+/** 境目の画素の、もう片方の色（side）と、label の色の割合（share） */
+export interface Soft { side: Int8Array; share: Float32Array }
+
 /** できあがりの色分けと元の画像を、ぼかして比べた差（2乗）。半分の大きさで計算する */
-const blurred = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): { far: Float32Array; W: number; H: number } => {
+const blurred = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[], soft?: Soft | null): { far: Float32Array; W: number; H: number } => {
   // ぼかすので、半分の大きさで比べれば足りる
   const W = w >> 1, H = h >> 1, n = W * H, pal = colors.map((c) => luma(...c)), g = kernel(Math.max(1.1, 0.65 * k)), d = [0, 1, 2].map(() => new Float32Array(n)), far = new Float32Array(n);
   for (let y = 0; y < 2 * H; y++) for (let x = 0; x < 2 * W; x++) {
@@ -523,15 +526,16 @@ const blurred = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number,
     if (l < 0) continue;
     const p = pal[l], r = rgb[4 * i], g = rgb[4 * i + 1], b = rgb[4 * i + 2], v = 0.299 * r + 0.587 * g + 0.114 * b;
     d[0][j] += (v / 255 - p[0]) / 4; d[1][j] += ((0.564 * (b - v)) / 255 - p[1]) / 4; d[2][j] += ((0.713 * (r - v)) / 255 - p[2]) / 4;
+    if (soft && soft.share[i] < 1) { const q = pal[soft.side[i]], t = (1 - soft.share[i]) / 4; for (let c = 0; c < 3; c++) d[c][j] -= (q[c] - p[c]) * t; }
   }
   for (const c of d) { const b = blur(c, W, H, g); for (let i = 0; i < n; i++) far[i] += b[i] * b[i]; }
   return { far, W, H };
 };
 
 /** ぼかして比べたとき、はっきり違う画素の数。2つの色分けの、どちらが元の画像に近いかを決めるのに使う */
-export const misfit = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[]): number => {
+export const misfit = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[], soft?: Soft): number => {
   let c = 0;
-  for (const v of blurred(label, rgb, w, h, k, colors).far) if (v > APART * APART) c++;
+  for (const v of blurred(label, rgb, w, h, k, colors, soft).far) if (v > APART * APART) c++;
   return c;
 };
 
@@ -541,8 +545,8 @@ export const misfit = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: n
  * 1か所が広く違う場合と、点線のように、小さな違いが絵のあちこちに続く場合の両方を見る。
  * sound は、本当の色と太さを確かめて引き直した線の所。画素の半分ほどの太さの差しかないので、調べない。
  */
-export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[], sound?: Uint8Array | null): boolean => {
-  const { far, W, H } = blurred(label, rgb, w, h, k, colors), n = W * H;
+export const differs = (label: Int8Array, rgb: Uint8ClampedArray, w: number, h: number, k: number, colors: RGB[], sound?: Uint8Array | null, soft?: Soft | null): boolean => {
+  const { far, W, H } = blurred(label, rgb, w, h, k, colors, soft), n = W * H;
   if (sound) for (let i = 0; i < n; i++) if (sound[2 * ((i / W) | 0) * w + 2 * (i % W)]) far[i] = 0;
   return ([[APART, PATCH, Infinity], [CLEAR, PATCH, SCATTER]] as const).some(([apart, one, all]) => {
     const bad = Uint8Array.from(far, (v) => (v > apart * apart ? 1 : 0));

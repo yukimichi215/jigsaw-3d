@@ -3,6 +3,7 @@ import { area, thin } from '../core/geom.ts';
 import type { Ring } from '../core/types.ts';
 import { differs, faded, hairlines, misfit, settle } from './settle.ts';
 import { apart, redraw, strokes } from './lines.ts';
+import { trueColors } from './exact.ts';
 import { refill, solids } from './solid.ts';
 import { traceAlpha } from './trace.ts';
 import { ImportError, type Imported, type RawShape } from './import.ts';
@@ -45,11 +46,13 @@ const exactly = (bmp: ImageBitmap) => {
 };
 const toRgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as RGB;
 
+/** 境目の位置が細かくわかっているときの、点を間引いてよいずれ（画素） */
+const FINE = 0.17;
 /** 濃さ（0〜1）の境目0.5をなぞり、見た目に影響しない範囲で点を間引く。小さなごみも除く */
-const outline = (alpha: Float32Array, w: number, h: number): Ring[] => {
+const outline = (alpha: Float32Array, w: number, h: number, fine = false): Ring[] => {
   const img = new ImageData(w, h);
   for (let i = 0; i < alpha.length; i++) img.data[4 * i + 3] = Math.round(Math.min(1, Math.max(0, alpha[i])) * 255);
-  return traceAlpha(img).map((r) => thin([...r, r[0], r[1]], 0.25).slice(0, -2)).filter((r) => r.length >= 6 && Math.abs(area(r)) > 8);
+  return traceAlpha(img, fine ? FINE : undefined).map((r) => thin([...r, r[0], r[1]], fine ? FINE : 0.25).slice(0, -2)).filter((r) => r.length >= 6 && Math.abs(area(r)) > 8);
 };
 
 /** まわりとほとんど同じ色の画素。輪郭のぼけた画素は含まない */
@@ -597,7 +600,7 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
   });
   // 画素が足りない絵は、線がぼやけていて元の色や形を読み取りきれない
   const long = Math.max(bmp.width, bmp.height);
-  const small = long < 640 ? [`小さい画像（長いほうが${long}ドット）なので、細い線や文字が崩れたり、色が変わったりすることがあります。もっと大きい画像があれば、そちらを選んでください。`] : [];
+  const small = long < 1000 ? [`小さめの画像（長いほうが${long}ドット）なので、細い線や文字が崩れたり、色が変わったりすることがあります。1000ドット以上の画像かSVGがあれば、そちらを選んでください。`] : [];
   try {
     let p = read(bmp, 0);
     const { w, h } = p, n = w * h;
@@ -623,68 +626,85 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     // なめらかに濃さが変わる絵（白黒写真など）では、はっきりした境目のない所で色が分かれる。そのときは色を少なめに選び直す
     const slope = photo ? null : smooth(p, flat, mean), toned = photo || slope!.toned;
     if (toned && !photo) mean = palette(p, flat, photo, 0.06, k, TONED_COLORS);
-    let exact: RGB[] | null = null, sound: Uint8Array | null = null;
-    let label = classify(p, flat, mean, photo);
-    if (!toned) {
-      const sum = mean.map(() => [0, 0, 0, 0]), all = mean.map(() => 0);
-      // 平らな画素がほとんどない細い線の色は、たまたま平らに見えた所の色に引きずられないよう、代表の色のまま渡す
-      for (const l of label) if (l >= 0) all[l]++;
-      for (let i = 0; i < n; i++) if (label[i] >= 0 && flat[i]) { const s = sum[label[i]]; for (let j = 0; j < 3; j++) s[j] += p.rgb[4 * i + j]; s[3]++; }
-      const done = settle(label, p.rgb, w, h, k, mean.map((m, j) => (sum[j][3] > all[j] * 0.01 ? sum[j].slice(0, 3).map((v) => v / sum[j][3]) as RGB : fromLab(m))));
-      label = done.label;
-      exact = done.colors;
-      mean = exact.map((c) => toLab(toHex(c)));
-    }
-    if (toned && !photo) calm(label, flat, read(bmp, 5).lab, mean, w, h);
-    const lost = despeckle(label, w, h, photo ? 150 : toned ? 60 : Math.round(Math.min(60, 8 * k * k)), photo || toned ? undefined : mean);
-    if (photo) despeckle(label, w, h, 150);
-    if (!photo && !toned) dust(label, w, h, mean.length);
-    // ほんの少ししか残っていない色が、別の色とほとんど見分けられないなら、にじみが残ったものとみてまとめる。
-    // 水色の上の白い線のように、両どなりの間の色でない淡い線は、差が小さくても目に見えるので残す
-    if (!photo && !toned) {
-      const left = mean.map(() => 0), side = mean.map(() => mean.map(() => 0));
-      for (const l of label) if (l >= 0) left[l]++;
-      for (let i = w; i < n; i++) for (const j of [i - 1, i - w]) {
-        const p = label[i], q = label[j];
-        if (p !== q && p >= 0 && q >= 0) { side[p][q]++; side[q][p]++; }
+    const blocks = toned ? [] : solids(raw.rgb, raw.w, raw.h, jpeg);
+    // 色の近さから推しはかって塗り分ける。写真や、色が多すぎる絵、にじみの強い絵に使う
+    const guess = () => {
+      let exact: RGB[] | null = null, sound: Uint8Array | null = null;
+      let label = classify(p, flat, mean, photo);
+      if (!toned) {
+        const sum = mean.map(() => [0, 0, 0, 0]), all = mean.map(() => 0);
+        // 平らな画素がほとんどない細い線の色は、たまたま平らに見えた所の色に引きずられないよう、代表の色のまま渡す
+        for (const l of label) if (l >= 0) all[l]++;
+        for (let i = 0; i < n; i++) if (label[i] >= 0 && flat[i]) { const s = sum[label[i]]; for (let j = 0; j < 3; j++) s[j] += p.rgb[4 * i + j]; s[3]++; }
+        const done = settle(label, p.rgb, w, h, k, mean.map((m, j) => (sum[j][3] > all[j] * 0.01 ? sum[j].slice(0, 3).map((v) => v / sum[j][3]) as RGB : fromLab(m))));
+        label = done.label;
+        exact = done.colors;
+        mean = exact.map((c) => toLab(toHex(c)));
       }
-      const like = mean.map((m, c) => {
-        let to = c, best = 0.08;
-        const rim = side[c].reduce((s, v) => s + v, 0);
-        if (left[c] < n * 0.006) mean.forEach((q, j) => {
-          const d = Math.hypot(...q.map((v, t) => v - m[t])), between = side[c][j] > rim * 0.15 && mean.some((o, k) => {
-            // もう片方のとなりの色へ寄った色かどうか
-            if (k === j || k === c || side[c][k] < rim * 0.1 || m[0] > Math.max(o[0], q[0]) || m[0] < Math.min(o[0], q[0])) return false;
-            const u = o.map((v, t) => v - q[t]), v = m.map((x, t) => x - q[t]);
-            return u.reduce((s, x, t) => s + x * v[t], 0) > 0.6 * Math.hypot(...u) * d;
+      if (toned && !photo) calm(label, flat, read(bmp, 5).lab, mean, w, h);
+      const lost = despeckle(label, w, h, photo ? 150 : toned ? 60 : Math.round(Math.min(60, 8 * k * k)), photo || toned ? undefined : mean);
+      if (photo) despeckle(label, w, h, 150);
+      if (!photo && !toned) dust(label, w, h, mean.length);
+      // ほんの少ししか残っていない色が、別の色とほとんど見分けられないなら、にじみが残ったものとみてまとめる。
+      // 水色の上の白い線のように、両どなりの間の色でない淡い線は、差が小さくても目に見えるので残す
+      if (!photo && !toned) {
+        const left = mean.map(() => 0), side = mean.map(() => mean.map(() => 0));
+        for (const l of label) if (l >= 0) left[l]++;
+        for (let i = w; i < n; i++) for (const j of [i - 1, i - w]) {
+          const p = label[i], q = label[j];
+          if (p !== q && p >= 0 && q >= 0) { side[p][q]++; side[q][p]++; }
+        }
+        const like = mean.map((m, c) => {
+          let to = c, best = 0.08;
+          const rim = side[c].reduce((s, v) => s + v, 0);
+          if (left[c] < n * 0.006) mean.forEach((q, j) => {
+            const d = Math.hypot(...q.map((v, t) => v - m[t])), between = side[c][j] > rim * 0.15 && mean.some((o, k) => {
+              // もう片方のとなりの色へ寄った色かどうか
+              if (k === j || k === c || side[c][k] < rim * 0.1 || m[0] > Math.max(o[0], q[0]) || m[0] < Math.min(o[0], q[0])) return false;
+              const u = o.map((v, t) => v - q[t]), v = m.map((x, t) => x - q[t]);
+              return u.reduce((s, x, t) => s + x * v[t], 0) > 0.6 * Math.hypot(...u) * d;
+            });
+            if (left[j] > left[c] * 5 && d < best && (between || (left[c] < n * 0.002 && (d < 0.035 || m[0] + q[0] < 0.9)))) { best = d; to = j; }
           });
-          if (left[j] > left[c] * 5 && d < best && (between || (left[c] < n * 0.002 && (d < 0.035 || m[0] + q[0] < 0.9)))) { best = d; to = j; }
+          return to;
         });
-        return to;
-      });
-      for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = like[label[i]];
-    }
-    if (!toned && exact) {
-      refill(solids(raw.rgb, raw.w, raw.h, jpeg), label, exact, p.rgb, w, h, back, raw.rgb, raw.w, COLORS);
-      const before = label.slice(), colors = exact.slice();
-      sound = redraw(fine, label, exact, p.rgb, w, h, back, raw.w, jpeg);
-      if (sound) {
-        // 細かすぎる絵では、引き直すと、かえって合わなくなることがある。そのときは元に戻す。
-        // ぼかして比べるだけだと、灰色の線を黒い点の並びで表した色分けのほうが合って見えるので、塗りかえた画素を1つずつ比べて、はっきり近くなっていれば残す
-        const used = new Set(label), fit = (l: Int8Array, c: RGB[]) => misfit(l, p.rgb, w, h, k, c);
-        let was = 0, now = 0;
-        label.forEach((l, i) => {
-          const b = before[i];
-          if (l < 0 || b < 0 || apart(colors[b], exact![l]) < 14) return;
-          const rgb: RGB = [p.rgb[4 * i], p.rgb[4 * i + 1], p.rgb[4 * i + 2]];
-          was += apart(rgb, colors[b]);
-          now += apart(rgb, exact![l]);
-        });
-        const old = fit(before, colors), next = fit(label, exact);
-        if (used.size - (used.has(-1) ? 1 : 0) > COLORS || (now > was && next > old) || (now > was * 0.5 && next > old * 1.1 + 150)) { label = before; exact = colors; sound = null; }
+        for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = like[label[i]];
       }
-      mean = exact.map((c) => toLab(toHex(c)));
-    }
+      if (!toned && exact) {
+        refill(blocks, label, exact, p.rgb, w, h, back, raw.rgb, raw.w, COLORS);
+        const before = label.slice(), colors = exact.slice();
+        sound = redraw(fine, label, exact, p.rgb, w, h, back, raw.w, jpeg);
+        if (sound) {
+          // 細かすぎる絵では、引き直すと、かえって合わなくなることがある。そのときは元に戻す。
+          // ぼかして比べるだけだと、灰色の線を黒い点の並びで表した色分けのほうが合って見えるので、塗りかえた画素を1つずつ比べて、はっきり近くなっていれば残す
+          const used = new Set(label), fit = (l: Int8Array, c: RGB[]) => misfit(l, p.rgb, w, h, k, c);
+          let was = 0, now = 0;
+          label.forEach((l, i) => {
+            const b = before[i];
+            if (l < 0 || b < 0 || apart(colors[b], exact![l]) < 14) return;
+            const rgb: RGB = [p.rgb[4 * i], p.rgb[4 * i + 1], p.rgb[4 * i + 2]];
+            was += apart(rgb, colors[b]);
+            now += apart(rgb, exact![l]);
+          });
+          const old = fit(before, colors), next = fit(label, exact);
+          if (used.size - (used.has(-1) ? 1 : 0) > COLORS || (now > was && next > old) || (now > was * 0.5 && next > old * 1.1 + 150)) { label = before; exact = colors; sound = null; }
+        }
+        mean = exact.map((c) => toLab(toHex(c)));
+      }
+      return { label, exact, sound, lost, mean };
+    };
+    // まず、元の画像に残っている本当の色だけで塗り分けてみる。読み切れなければ推しはかる方法も試し、元の画像に近いほうを使う
+    const pure = toned ? null : trueColors(blocks, fine, raw.rgb, raw.w, raw.h, p.rgb, p.solid, w, h, COLORS, jpeg);
+    const well = pure && pure.odd < n * 0.0004 && !differs(pure.label, p.rgb, w, h, k, pure.colors, null, pure) && !faded(pure.label, w, h, pure.colors);
+    const other = well ? null : guess();
+    const best = !pure || (other && (pure.odd > n * 0.01 || misfit(pure.label, p.rgb, w, h, k, pure.colors, pure) > misfit(other.label, p.rgb, w, h, k, other.exact!))) ? other! : { label: pure.label, exact: pure.colors, sound: null, mean: pure.colors.map((c) => toLab(toHex(c))) };
+    const { label, exact, sound } = best;
+    const plain = label.slice();
+    // 印刷に出ない小さな点を省く
+    const lost = best === other ? other.lost : despeckle(label, w, h, Math.round(Math.min(60, 8 * k * k)), best.mean);
+    mean = best.mean;
+    // にじんだ画素の、もう片方の色とその割合。塗り直した画素には使わない
+    const soft = pure && best !== other ? { side: pure.side, share: pure.share.map((s, i) => (label[i] === plain[i] ? s : 1)) } : null;
     const sum = mean.map(() => [0, 0, 0, 0]);
     for (let i = 0; i < n; i++) if (label[i] >= 0 && (photo || flat[i])) { const s = sum[label[i]]; for (let j = 0; j < 3; j++) s[j] += p.rgb[4 * i + j]; s[3]++; }
     // 色は、まとめ先の色そのものを使う。混ぜると、どちらでもない色になる
@@ -692,12 +712,13 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     for (const l of label) if (l >= 0) area[l]++;
     const to = gather(mean, area, photo ? PHOTO_COLORS : toned ? TONED_COLORS : COLORS);
     for (let i = 0; i < n; i++) if (label[i] >= 0) label[i] = to[label[i]];
+    if (soft) soft.side = soft.side.map((l) => (l < 0 ? l : to[l]));
     const count = mean.map(() => 0);
     for (const l of label) if (l >= 0) count[l]++;
     const rgb = (j: number): RGB => (exact ? exact[j] : sum[j][3] ? [sum[j][0] / sum[j][3], sum[j][1] / sum[j][3], sum[j][2] / sum[j][3]] : fromLab(mean[j]));
-    const shown = mean.map((_, j) => rgb(j)), odd = !toned && (differs(label, p.rgb, w, h, k, shown, sound) || faded(label, w, h, shown)), slim = !toned && !odd && hairlines(label, w, h);
+    const shown = mean.map((_, j) => rgb(j)), odd = !toned && (differs(label, p.rgb, w, h, k, shown, sound, soft) || faded(label, w, h, shown)), slim = !toned && !odd && hairlines(label, w, h);
     // 広い色から順に「この色より手前の全部」を重ねるので、色の境目にすき間ができない
-    const shapes: RawShape[] = [], alpha = new Float32Array(n);
+    const shapes: RawShape[] = [], alpha = new Float32Array(n), part = new Float32Array(soft ? n : 0);
     const order = mean.map((_, j) => j).filter((j) => count[j] > 0).sort((a, b) => count[b] - count[a]);
     if (!photo && order.length === 2) {
       // 2色だけなら、ぼけの度合いから境目を画素より細かく求める。細い線もなめらかにつながる
@@ -726,7 +747,22 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
         const o = y * w, up = y ? o - w : o, down = y < h - 1 ? o + w : o;
         for (let x = 0; x < w; x++) alpha[o + x] = (row[up + x] + 2 * row[o + x] + row[down + x]) / 16;
       }
-      const rings = outline(alpha, w, h);
+      if (soft) {
+        // にじみの割合がわかっていれば、境目を画素より細かい位置に置く。つながり方は、画素ごとの色分けのまま変えない
+        for (let i = 0; i < n; i++) {
+          const s = soft.share[i], a = front[label[i] & 255];
+          part[i] = s < 1 ? a * s + front[soft.side[i] & 255] * (1 - s) : a;
+        }
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const i = y * w + x;
+          if (alpha[i] === 0 || alpha[i] === 1) continue;
+          const l = x ? 1 : 0, r = x < w - 1 ? 1 : 0, u = y ? w : 0, d = y < h - 1 ? w : 0;
+          const v = (4 * part[i] + 2 * (part[i - l] + part[i + r] + part[i - u] + part[i + d]) + part[i - u - l] + part[i - u + r] + part[i + d - l] + part[i + d + r]) / 16;
+          alpha[i] = alpha[i] > 0.5 ? Math.max(0.52, v) : alpha[i] < 0.5 ? Math.min(0.48, v) : v;
+        }
+      }
+      // 網の目の丸い角につられて線が太らないよう、位置が細かくわかっているときは、間引きも控えめにする
+      const rings = outline(alpha, w, h, !!soft);
       if (rings.length) shapes.push({ rings, rule: 'evenodd', hex: toHex(rgb(j)) });
     });
     const thin = slim || (!toned && !odd && (hair > HAIR || missed(p.rgb, paint(shapes, w, h), w, h, jpeg)));

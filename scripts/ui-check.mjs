@@ -127,6 +127,46 @@ const jobs = {
       assert.ok(hues <= 3, `${name}：余計な色がない（${hues}色）`);
     }
   },
+  async 色のふち線の画像() {
+    const p = await open({ viewport: { width: 1280, height: 800 } });
+    // 灰色や茶色の細い線が、ちがう色の塗りにはさまれている所と、線に色の丸が重なっている所
+    const at = [[300, 450], [300, 300], [700, 270], [700, 330], [300, 755], [500, 755], [700, 755]];
+    for (const [name, size, wide, type, quality, line] of [['ふち1', 1000, 3.2, 'png', 1, '#777777'], ['ふち2', 1200, 3.6, 'png', 1, '#8b4a2b'], ['ふち3', 1400, 4.5, 'jpeg', 0.8, '#1f2a5a'], ['ふち4', 1000, 4.5, 'jpeg', 0.75, '#777777'], ['小さめ', 800, 3.6, 'png', 1, '#777777']]) {
+      const used = ['#e3f2fd', line, '#f57c00', '#81c784', '#d32f2e', '#fdd835'];
+      const url = await p.evaluate(([S, W, T, Q, [B, L, F, G, R, Y]]) => {
+        const c = Object.assign(document.createElement('canvas'), { width: S, height: S }).getContext('2d');
+        c.scale(S / 1000, S / 1000); c.fillStyle = B; c.fillRect(0, 0, 1000, 1000); c.strokeStyle = L; c.lineWidth = (W * 1000) / S;
+        const disc = (f, x, y, r, edge) => { c.fillStyle = f; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); if (edge) c.stroke(); };
+        disc(F, 300, 300, 170, 1); disc(G, 700, 300, 170, 1); disc(Y, 700, 300, 80, 1);
+        c.beginPath(); for (let i = 0; i < 5; i++) { c.moveTo(80, 675 + i * 40); c.lineTo(920, 675 + i * 40); } c.stroke();
+        for (const x of [300, 500, 700]) disc(R, x, 755, 17);
+        return c.canvas.toDataURL(`image/${T}`, Q);
+      }, [size, wide, type, quality, used]);
+      await p.setInputFiles('#file', { name: `${name}.${type}`, mimeType: `image/${type}`, buffer: Buffer.from(url.split(',')[1], 'base64') });
+      await p.waitForFunction((n) => document.title.startsWith(n), name, { timeout: 60000 });
+      await p.waitForTimeout(200);
+      const got = await p.evaluate((dots) => {
+        const all = [...document.querySelectorAll('.canvas2d [data-id]')], box = all.map((e) => e.getBBox()).reduce((b, q) => (q.width > b.width ? q : b));
+        const top = (x, y) => all.filter((e) => e.isPointInFill(new DOMPoint(box.x + (box.width * x) / 1000, box.y + (box.height * y) / 1000))).at(-1)?.getAttribute('fill');
+        // ふちの円と横の線の上で、線の色を読む。わずかなずれは許す
+        const round = [[300, 170], [700, 170], [700, 80]].flatMap(([x, r]) => [...Array(90).keys()].map((a) => [-1.2, 0, 1.2].map((d) => top(x + (r + d) * Math.cos(a / 14.32), 300 + (r + d) * Math.sin(a / 14.32)))));
+        const rows = [675, 715, 755, 795, 835].flatMap((y) => [...Array(40).keys()].map((a) => 90 + a * 20.5).filter((x) => y !== 755 || [300, 500, 700].every((q) => Math.abs(q - x) > 24)).map((x) => [-1.2, 0, 1.2].map((d) => top(x, y + d))));
+        return { hues: [...new Set(all.map((e) => e.getAttribute('fill')))], dots: dots.map(([x, y]) => top(x, y)), on: [...round, ...rows] };
+      }, at);
+      const far = (a, b) => (a ? Math.max(...[1, 3, 5].map((i) => Math.abs(parseInt(a.slice(i, i + 2), 16) - parseInt(b.slice(i, i + 2), 16)))) : 255);
+      assert.equal(got.hues.length, 6, `${name}：色が増えも減りもしない（${got.hues}）`);
+      for (const c of used) assert.ok(got.hues.some((q) => far(q, c) < 20), `${name}：${c} が残っている（${got.hues}）`);
+      [used[2], used[2], used[5], used[5], used[4], used[4], used[4]].forEach((c, i) => assert.ok(far(got.dots[i], c) < 20, `${name}：塗りと丸の色が元のまま`));
+      const kept = got.on.filter((q) => q.some((c) => far(c, line) < 20)).length;
+      assert.ok(kept >= got.on.length * 0.98, `${name}：線の色が途切れない（${kept}/${got.on.length}）`);
+    }
+    // 1000ドット未満の画像は、きれいに見えても知らせ、大きい画像かSVGをすすめる
+    assert.match(await p.locator('.notes').textContent(), /1000ドット以上の画像かSVG/);
+    await step(p, 4);
+    await p.waitForSelector('.verdict', { timeout: 60000 });
+    await p.waitForFunction(() => !document.querySelector('.checks[aria-busy]'), null, { timeout: 60000 });
+    assert.doesNotMatch(await p.locator('.verdict').textContent(), /^このまま印刷できます/);
+  },
   async まっすぐな線の画像() {
     const p = await open({ viewport: { width: 1280, height: 800 } });
     const show = async (name, size, wide, shift, [bg, line, fill], type, quality) => {

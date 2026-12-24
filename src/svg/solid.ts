@@ -2,7 +2,7 @@ import type { RGB } from '../core/color.ts';
 import { alike, apart, gap, Tally } from './lines.ts';
 
 /** 元の画像で、同じ色の画素がひとかたまりに続いている所。色を読みちがえることがない */
-export interface Solid { hex: RGB; at: number[] }
+export interface Solid { hex: RGB; at: number[]; /** 平らな画素が少ない、線のように細いかたまりか */ slim: boolean }
 
 /** ひとかたまりとみなす広さ（元の画素の数） */
 const LEAST = 20;
@@ -28,19 +28,21 @@ export const solids = (rgb: Uint8ClampedArray, w: number, h: number, jpeg: boole
       for (const d of [-1, 1, -w, w]) if (flat[i + d] && gap(rgb, 4 * s, rgb, 4 * (i + d)) < wide) { flat[i + d] = 0; list.push(i + d); }
     }
     if (list.length < (jpeg ? 3 : 6)) continue;
-    // 芯からつながっている、ほぼ同じ色の画素も入れる。JPEGの小さなかたまりは、乱れのせいで芯がいくつかに分かれる
-    const hex = tally.middle(), at = list, middle = list.length;
+    // 芯からつながっている、ほぼ同じ色の画素も入れる。JPEGの小さなかたまりは、乱れのせいで芯がいくつかに分かれる。
+    // 茶色の線と茶色の塗りのような、似ているがちがう色どうしは、平らな所の色を細かく見て分ける
+    const hex = tally.middle(), at = list;
+    let middle = list.length;
     for (const i of at) mine[i] = id;
     for (let q = 0; q < at.length; q++) {
       const i = at[q], x = i % w;
       for (const j of [x ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) {
-        if (j < 0 || j >= flat.length || mine[j] === id || gap(rgb, 4 * j, hex, 0) >= loose) continue;
-        mine[j] = id; flat[j] = 0; at.push(j);
+        if (j < 0 || j >= flat.length || mine[j] === id || gap(rgb, 4 * j, hex, 0) >= (flat[j] ? near : loose)) continue;
+        mine[j] = id; middle += flat[j]; flat[j] = 0; at.push(j);
       }
     }
     // 細い線は、線として調べて引き直す（strokes）
     if (at.length < LEAST || (!jpeg && middle < at.length * 0.35)) continue;
-    out.push({ hex, at });
+    out.push({ hex, at, slim: middle < at.length * 0.35 });
   }
   return out;
 };

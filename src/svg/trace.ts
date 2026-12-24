@@ -1,8 +1,8 @@
 import { area, thin } from '../core/geom.ts';
 import type { Ring } from '../core/types.ts';
 
-/** 透明度の画像から輪郭をなぞる（文字を図形にするときに使う）。座標は画素単位 */
-export const traceAlpha = (img: ImageData): Ring[] => {
+/** 透明度の画像から輪郭をなぞる（文字を図形にするときに使う）。座標は画素単位。slack は、点を間引くときに許すずれ */
+export const traceAlpha = (img: ImageData, slack = 0.35): Ring[] => {
   const w = img.width + 2, h = img.height + 2;
   const v = new Float32Array(w * h);
   for (let y = 0; y < img.height; y++) for (let x = 0; x < img.width; x++) {
@@ -56,7 +56,7 @@ export const traceAlpha = (img: ImageData): Ring[] => {
     r.push(r[0], r[1]);
     const half = Math.floor(r.length / 4) * 2;
     if (half < 4) continue;
-    const s = [...thin(r.slice(0, half + 2), 0.35), ...thin(r.slice(half), 0.35).slice(2, -2)];
+    const s = [...thin(r.slice(0, half + 2), slack), ...thin(r.slice(half), slack).slice(2, -2)];
     if (s.length >= 6 && Math.abs(area(s)) > 1.5) out.push(s);
   }
   return out;
