@@ -1,5 +1,5 @@
 import type { RGB } from '../core/color.ts';
-import { Tally, apart, gap, type Stroke } from './lines.ts';
+import { Tally, apart, gap, light, type Stroke } from './lines.ts';
 import type { Solid } from './solid.ts';
 
 /**
@@ -41,8 +41,8 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
   for (const s of [...solid].sort((a, b) => b.at.length - a.at.length)) {
     let l = find(s.hex, SAME * loose);
     if (l < 0) {
-      // 細いかたまりは線の一部。JPEGではとなりの塗りの色みが混ざるので、線の芯から読んだ色があれば、それを使う
-      const own = s.slim ? fine.reduce<Stroke | null>((b, q) => (apart(q.hex, s.hex) < Math.min(SAME * loose * 1.4, b ? apart(b.hex, s.hex) : Infinity) ? q : b), null) : null;
+      // 細いかたまりは線の一部。JPEGではとなりの塗りの色みが混ざるので、明るさの同じ線の色があれば、それを使う
+      const own = s.slim ? fine.reduce<Stroke | null>((b, q) => (Math.abs(light(q.hex) - light(s.hex)) < 8 && apart(q.hex, s.hex) < Math.min(SAME * loose * 1.4, b ? apart(b.hex, s.hex) : Infinity) ? q : b), null) : null;
       l = own ? find(own.hex, SAME * loose) : -1;
       if (l < 0) { l = colors.length; colors.push(own?.hex ?? s.hex); if (colors.length > limit) return null; }
     }
@@ -57,11 +57,11 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
     for (const { i } of q.core) if (known[i] < 0 && gap(raw, 4 * i, q.hex, 0) < PURE * loose * 2) known[i] = l;
   }
   const fix = new Map<number, RGB>();
-  // JPEGの線の芯は、乱れでいくらか濃いめに読める。太さが3画素あれば芯はにじんでいないので、まん中の値で決め直す
+  // JPEGの線の芯は、乱れでいくらか濃いめに読める。太さが2画素あまりあれば芯はほとんどにじまないので、まん中の値で決め直す
   if (jpeg) for (const l of new Set(fine.map((q) => find(q.hex, SAME * loose * 1.4)))) {
     if (l < 0 || solid.some((s) => !s.slim && apart(s.hex, colors[l]) < SAME * loose)) continue;
     const tally = new Tally();
-    for (const q of fine) if (q.width >= 3 && find(q.hex, SAME * loose * 1.4) === l) for (const { i } of q.core) tally.add(raw, 4 * i);
+    for (const q of fine) if (q.width >= 2.2 && find(q.hex, SAME * loose * 1.4) === l) for (const { i } of q.core) tally.add(raw, 4 * i);
     if (tally.n >= 100 && apart(tally.middle(), colors[l]) < 30) fix.set(l, tally.middle());
   }
   fix.forEach((c, l) => { colors[l] = c; });
@@ -104,6 +104,16 @@ export const trueColors = (solid: Solid[], fine: Stroke[], raw: Uint8ClampedArra
     if (m.off > (jpeg ? 60 : 30)) { odd++; continue; }
     side[i] = m.side;
     share[i] = m.share;
+  }
+  // JPEGの乱れで、線の芯だけが本来より濃く読めることがある。塗り分けた内側の画素の、まん中の値で色を決め直す
+  if (jpeg) {
+    const own = new Int8Array(W * H), inner = colors.map(() => new Tally());
+    for (let Y = 0; Y < H; Y++) for (let X = 0; X < W; X++) own[Y * W + X] = label[Math.min(h - 1, Math.floor((Y + 0.5) * k)) * w + Math.min(w - 1, Math.floor((X + 0.5) * k))];
+    for (let Y = 1; Y < H - 1; Y++) for (let X = 1; X < W - 1; X++) {
+      const i = Y * W + X, l = own[i];
+      if (l >= 0 && own[i - 1] === l && own[i + 1] === l && own[i - W] === l && own[i + W] === l) inner[l].add(raw, 4 * i);
+    }
+    inner.forEach((t, l) => { if (t.n >= 100 && apart(t.middle(), colors[l]) < 40) colors[l] = t.middle(); });
   }
   return { label, colors, odd, side, share };
 };

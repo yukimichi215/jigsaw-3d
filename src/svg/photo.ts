@@ -695,7 +695,8 @@ export const importPhoto = async (file: Blob): Promise<Imported> => {
     };
     // まず、元の画像に残っている本当の色だけで塗り分けてみる。読み切れなければ推しはかる方法も試し、元の画像に近いほうを使う
     const pure = toned ? null : trueColors(blocks, fine, raw.rgb, raw.w, raw.h, p.rgb, p.solid, w, h, COLORS, jpeg);
-    const well = pure && pure.odd < n * 0.0004 && !differs(pure.label, p.rgb, w, h, k, pure.colors, null, pure) && !faded(pure.label, w, h, pure.colors);
+    // 小さいJPEGは、本来の色のままの画素が少ないので、必ず両方を試す
+    const well = pure && !(jpeg && long < 1000) && pure.odd < n * 0.0004 && !differs(pure.label, p.rgb, w, h, k, pure.colors, null, pure) && !faded(pure.label, w, h, pure.colors);
     const other = well ? null : guess();
     const best = !pure || (other && (pure.odd > n * 0.01 || misfit(pure.label, p.rgb, w, h, k, pure.colors, pure) > misfit(other.label, p.rgb, w, h, k, other.exact!))) ? other! : { label: pure.label, exact: pure.colors, sound: null, mean: pure.colors.map((c) => toLab(toHex(c))) };
     const { label, exact, sound } = best;

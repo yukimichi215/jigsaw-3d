@@ -270,7 +270,7 @@ const SCRAP = 90;
 /** 線の色が同じとみなす差。暗い色どうしの差は目に見えにくい */
 export const alike = (c: RGB) => (c[0] + c[1] + c[2] < 200 ? 42 : 22);
 
-const light = (q: RGB) => 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
+export const light = (q: RGB) => 0.299 * q[0] + 0.587 * q[1] + 0.114 * q[2];
 /** a が、c の色みだけを薄くした色か。2画素ほどの線なら、色みは1/3より多く残る */
 const washed = (a: RGB, c: RGB) => {
   const u = a.map((v) => v - light(a)), v = c.map((e) => e - light(c)), p = Math.hypot(...u), q = Math.hypot(...v);
